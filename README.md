@@ -2,6 +2,13 @@
 
 A lightweight macOS Electron wrapper for the [Hermes Agent](https://github.com/NousResearch/hermes-agent) web app. It runs one sandboxed `WebContentsView` per window sharing a persistent session, mirrors Hermes's chat tabs into a native macOS top tab bar, and puts Hermes's navigation in a slim persistent sidebar rail without bundling the full desktop runtime.
 
+## Why this instead of other options
+
+- **Official Hermes Desktop (`Hermes.app`):** The official desktop app is ~2.5 GB and slow to launch. `Hermes-electron` is ~259 MB (116 MB DMG), opens fast, and connects directly to an already-running `hermes webapp` over localhost, Tailscale, or HTTPS.
+- **Safari or a normal browser tab:** Safari/WebKit hits WebSocket, clipboard, microphone, and layout quirks with the webapp, steals desktop shortcuts (`Cmd+W`, `Cmd+T`, `Cmd+1-9`, `Cmd+R`), and buries chats inside browser tabs.
+- **Chrome or Brave PWA:** A PWA gives you Chromium in a standalone window, but no native macOS top tab bar mirroring Hermes's chat tabs, no VS Code-style double-click-to-open-tab on chat rows, no persistent rail hiding the duplicate web nav, and weaker window and shortcut control.
+- **Tauri or a SwiftUI `WKWebView` wrapper:** Smaller on disk (~10 MB), but on macOS both use WebKit (the same engine as Safari), so you inherit the same Safari/WebKit bugs. Electron bundles Chromium, which avoids them.
+
 ## Download
 
 Grab the latest macOS (Apple Silicon) `.dmg` from the [GitHub Releases](https://github.com/Baral-Labs/Hermes-electron/releases/latest) page and drag `Hermes Electron.app` into `/Applications`.
