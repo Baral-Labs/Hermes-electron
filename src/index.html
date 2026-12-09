@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self'; script-src 'self'; img-src 'self' data:;">
+  <title>Hermes Electron</title>
+  <link rel="stylesheet" href="style.css">
+  <script defer src="renderer.js"></script>
+</head>
+<body>
+  <header id="titlebar">
+    <div class="traffic-space"></div>
+    <div class="history controls">
+      <button id="back" title="Back (⌘[)" aria-label="Back"></button>
+      <button id="forward" title="Forward (⌘])" aria-label="Forward"></button>
+      <button id="reload" title="Reload (⌘R)" aria-label="Reload"></button>
+    </div>
+    <div id="tabs" role="tablist" aria-label="Tabs"></div>
+    <button id="new-tab" class="new-tab" title="New tab (⌘T)" aria-label="New tab"></button>
+    <div class="drag-space"></div>
+  </header>
+  <aside id="rail" aria-label="Hermes navigation">
+    <button id="brand" class="brand" title="Chats" aria-label="Chats"></button>
+    <nav id="navigation"></nav>
+    <div class="rail-bottom">
+      <div id="settings-nav"></div>
+      <button id="preferences" class="rail-button" title="Shell Preferences (⌘,)" aria-label="Shell Preferences"></button>
+    </div>
+  </aside>
+  <section id="preferences-panel" class="preferences-panel" hidden aria-label="Shell preferences">
+    <div class="panel-heading"><div><div class="eyebrow">HERMES ELECTRON</div><h1>Preferences</h1></div><button id="close-preferences" class="close-panel" title="Close preferences" aria-label="Close preferences">×</button></div>
+    <p class="panel-intro">Connect to your local or remote Hermes web app.</p>
+    <form id="preferences-form">
+      <label class="field-label" for="base-url">Server URL</label>
+      <input id="base-url" type="url" required placeholder="http://127.0.0.1:9119" spellcheck="false">
+      <p class="hint">Your Hermes server address (local, Tailscale, or HTTPS).</p>
+      <div class="divider"></div>
+      <label class="toggle-row"><span><strong>Sidebar rail</strong><small>Show quick navigation</small></span><input id="sidebar-visible" type="checkbox"><span class="switch"></span></label>
+      <label class="toggle-row"><span><strong>Hide web app navigation</strong><small>Hide Hermes's built-in left sidebar</small></span><input id="hide-inner-nav" type="checkbox"><span class="switch"></span></label>
+      <div class="divider"></div>
+      <label class="field-label" for="theme">Appearance</label>
+      <select id="theme"><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select>
+      <p id="form-error" role="alert"></p>
+      <button type="submit" class="primary">Save preferences</button>
+    </form>
+  </section>
+</body>
+</html>

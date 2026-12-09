@@ -1,0 +1,41 @@
+{
+  "name": "hermes-electron",
+  "version": "1.1.0",
+  "license": "GPL-3.0",
+  "description": "Lightweight macOS Electron wrapper for the Hermes Agent web app with native tabs and persistent sidebar rail",
+  "author": "Baral Labs",
+  "repository": "https://github.com/Baral-Labs/Hermes-electron",
+  "main": "out/main.js",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "build": "node scripts/build.mjs",
+    "icon": "swift scripts/icon.swift && iconutil -c icns build/Mira.iconset -o build/icon.icns",
+    "start": "npm run build && electron .",
+    "smoke": "npm run build && electron . --smoke-test",
+    "pack": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\" && npm run build && electron-builder --dir --mac --arm64",
+    "dist": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\" && npm run build && electron-builder --mac --arm64"
+  },
+  "devDependencies": {
+    "@types/node": "^22.19.0",
+    "electron": "^45.6.1",
+    "electron-builder": "^26.18.0",
+    "esbuild": "^0.28.2",
+    "typescript": "^5.9.3",
+    "vitest": "^4.0.18"
+  },
+  "build": {
+    "appId": "com.barallabs.hermes-electron",
+    "productName": "Hermes Electron",
+    "directories": { "output": "dist", "buildResources": "build" },
+    "files": ["out/**/*", "package.json"],
+    "mac": {
+      "category": "public.app-category.productivity",
+      "icon": "build/icon.icns",
+      "extendInfo": { "NSMicrophoneUsageDescription": "Hermes Electron uses the microphone for voice conversations." },
+      "target": [{ "target": "dmg", "arch": ["arm64"] }, { "target": "dir", "arch": ["arm64"] }],
+      "identity": null
+    },
+    "dmg": { "artifactName": "Hermes-Electron-${version}-${arch}.${ext}" }
+  }
+}

@@ -1,0 +1,479 @@
+import { app, BrowserWindow, clipboard, ipcMain, Menu, nativeTheme, session, shell, WebContentsView, type WebContents, type MenuItemConstructorOptions } from 'electron'
+import { join } from 'node:path'
+import { createServer } from 'node:http'
+import { adjacentTab, tabByNumber, type HermesSnapshot } from './tabs'
+import { matchRoute, normalizeBaseUrl, routeFromUrl, routeUrl, sameOrigin, ROUTES } from './routes'
+import { loadState, saveState, type State, type Theme } from './state'
+import type { ShellSnapshot } from './types'
+import { smokeFixture } from './smoke-fixture'
+
+const BAR = 38, RAIL = 52, PANEL = 320
+const NAV_CSS = '[data-slot="global-nav"], .portal-global-nav { display: none !important; }'
+const STRIP_CSS = `
+  [data-mira-mirrored-strip="true"] { height: 0 !important; min-height: 0 !important; max-height: 0 !important; overflow: hidden !important; opacity: 0 !important; pointer-events: none !important; margin: 0 !important; padding: 0 !important; border: 0 !important; flex: 0 0 0 !important; }
+  :not(html):not(body):has(> [data-mira-mirrored-strip="true"]:only-child) { height: 0 !important; min-height: 0 !important; max-height: 0 !important; border: 0 !important; padding: 0 !important; margin: 0 !important; overflow: hidden !important; flex: 0 0 0 !important; }
+`
+const smoke = process.argv.includes('--smoke-test')
+app.setName('Hermes Electron')
+if (smoke) app.setPath('userData', join(app.getPath('temp'), `mira-smoke-${process.pid}`))
+let state: State
+let statePath: string
+let saveTimer: NodeJS.Timeout | undefined
+let quitting = false
+interface AppView { view: WebContentsView; url: string; loading: boolean; failedUrl?: string; retryOnOnline: boolean; navKey?: string; stripKey?: string; cssGeneration: number; hermes: HermesSnapshot }
+interface MiraWindow {
+  win: BrowserWindow; data: AppView; prefsOpen: () => boolean
+  update: () => void; layout: () => void; applyCSS: () => void; command: (name: string) => void
+  navigate: (route: string) => void; select: (id: string) => void; closeTab: (id: string) => void
+  tabMenu: (id: string) => void; online: () => void; retry: () => void
+  togglePrefs: (force?: boolean) => void; openLink: (url: string) => void
+}
+const windows = new Set<MiraWindow>()
+let lastActive: MiraWindow | undefined
+const emptyHermes = (): HermesSnapshot => ({ tabs: [], title: '', hash: '' })
+
+function safeLoad(wc: WebContents, url: string) { void wc.loadURL(url).catch(() => { /* did-fail-load renders the error */ }) }
+function fromApp(wc: WebContents) { return [...windows].find(item => item.data.view.webContents === wc) }
+function fromShell(wc: WebContents) { return [...windows].find(item => item.win.webContents === wc) }
+function focused() { const win = BrowserWindow.getFocusedWindow(); return [...windows].find(item => item.win === win) || lastActive }
+function persist(owner = lastActive) {
+  if (!statePath || smoke) return
+  if (owner) {
+    state.tabs = [owner.data.url || routeUrl(state.baseUrl)]; state.activeIndex = 0
+    if (!owner.win.isDestroyed() && !owner.win.isMaximized() && !owner.win.isFullScreen()) state.bounds = owner.win.getBounds()
+  }
+  try { saveState(statePath, state) } catch (error) { console.error('Could not save state:', error) }
+}
+function scheduleSave() { if (quitting) return; clearTimeout(saveTimer); saveTimer = setTimeout(() => persist(), 250) }
+function openExternal(url: string) {
+  try { if (['http:', 'https:'].includes(new URL(url).protocol)) void shell.openExternal(url).catch(console.error) } catch { /* ignore invalid URLs */ }
+}
+function createMiraWindow(url = state.tabs[state.activeIndex] || routeUrl(state.baseUrl), parent?: BrowserWindow): MiraWindow {
+const offset = parent && !parent.isDestroyed() ? parent.getBounds() : undefined
+const bounds = offset ? { ...offset, x: offset.x + 28, y: offset.y + 28 } : state.bounds
+const win = new BrowserWindow({ ...bounds, width: bounds?.width ?? 1200, height: bounds?.height ?? 800, minWidth: 760, minHeight: 500, title: 'Hermes Electron', titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'default', backgroundColor: nativeTheme.shouldUseDarkColors ? '#252525' : '#f7f6f3', show: false, webPreferences: { preload: join(__dirname, 'preload.js'), contextIsolation: true, sandbox: true, nodeIntegration: false } })
+let prefsOpen = false
+let data: AppView | undefined
+function snapshot(): ShellSnapshot {
+  const wc = data?.view.webContents
+  const history = wc?.navigationHistory
+  const url = data?.url || routeUrl(state.baseUrl)
+  const common = { url, loading: data?.loading ?? true, canGoBack: history?.canGoBack() ?? false, canGoForward: history?.canGoForward() ?? false }
+  const mirrored = data?.hermes.tabs ?? []
+  const title = data?.hermes.title.trim() || ''
+  const fallback = data?.failedUrl ? 'Offline' : (data?.hermes.singleTitle || (title && !/^(hermes|mira)$/i.test(title) ? title : matchRoute(url).label))
+  return {
+    tabs: mirrored.length ? mirrored.map(tab => ({ ...common, ...tab })) : [{ ...common, id: '__page__', title: fallback, active: true, closeable: false, pinned: false }],
+    sidebarVisible: state.sidebarVisible, prefsOpen, hideInnerNav: state.hideInnerNav,
+    theme: state.theme, dark: nativeTheme.shouldUseDarkColors, baseUrl: state.baseUrl, platform: process.platform
+  }
+}
+function update() { if (win && !win.isDestroyed() && !win.webContents.isDestroyed()) win.webContents.send('shell:state', snapshot()) }
+function layout() {
+  if (!win || win.isDestroyed()) return
+  if (data) {
+    const [width, height] = win.getContentSize()
+    const x = (state.sidebarVisible ? RAIL : 0) + (prefsOpen ? PANEL : 0)
+    data.view.setBounds({ x, y: BAR, width: Math.max(0, width - x), height: Math.max(0, height - BAR) })
+  }
+  update()
+}
+function openLink(url: string) {
+  if (!sameOrigin(url, state.baseUrl) || !data) { openExternal(url); return }
+  const wc = data.view.webContents
+  try {
+    const target = new URL(url), current = new URL(wc.getURL())
+    if (target.origin === current.origin && target.pathname === current.pathname && target.search === current.search) {
+      void wc.executeJavaScript(`location.hash = ${JSON.stringify(target.hash)}`).catch(() => {})
+      return
+    }
+  } catch { /* use a normal load */ }
+  safeLoad(wc, url)
+}
+
+// Each stylesheet has its own key. Generation checks remove late inserts after a toggle or navigation.
+function applyCSS() {
+  if (!data) return
+  const current = data, wc = current.view.webContents, generation = ++current.cssGeneration
+  const oldKeys = [current.navKey, current.stripKey].filter((key): key is string => !!key)
+  current.navKey = undefined; current.stripKey = undefined
+  for (const key of oldKeys) void wc.removeInsertedCSS(key).catch(() => {})
+  if (!sameOrigin(wc.getURL(), state.baseUrl)) return
+  const insert = (css: string, field: 'navKey' | 'stripKey') => {
+    void wc.insertCSS(css).then(key => {
+      if (data === current && generation === current.cssGeneration && !wc.isDestroyed()) current[field] = key
+      else if (!wc.isDestroyed()) void wc.removeInsertedCSS(key).catch(() => {})
+    }).catch(() => {})
+  }
+  insert(STRIP_CSS, 'stripKey')
+  if (state.hideInnerNav) insert(NAV_CSS, 'navKey')
+}
+function createView(url: string) {
+  // The new-tab bridge polls briefly after navigating back to chat, even in a background window.
+  const view = new WebContentsView({ webPreferences: { partition: 'persist:mira', preload: join(__dirname, 'tab-preload.js'), contextIsolation: true, sandbox: true, nodeIntegration: false, backgroundThrottling: false } })
+  const current: AppView = { view, url, loading: true, retryOnOnline: false, cssGeneration: 0, hermes: emptyHermes() }
+  data = current
+  win!.contentView.addChildView(view)
+  const wc = view.webContents
+  wc.setZoomMode('isolated')
+  wc.setWindowOpenHandler(({ url: target }) => { if (sameOrigin(target, state.baseUrl)) createMiraWindow(target, win); else openExternal(target); return { action: 'deny' } })
+  wc.on('did-start-loading', () => { current.loading = true; update() })
+  wc.on('did-stop-loading', () => { current.loading = false; update() })
+  wc.on('did-start-navigation', (_event, _url, isInPlace, isMainFrame) => { if (isMainFrame && !isInPlace) { current.hermes = emptyHermes(); update() } })
+  wc.on('page-title-updated', (event, title) => { event.preventDefault(); current.hermes.title = title; update() })
+  const navigated = (target: string) => {
+    if (/^https?:/i.test(target)) { current.url = target; current.failedUrl = undefined; current.retryOnOnline = false; scheduleSave() }
+    update()
+  }
+  wc.on('did-navigate', (_event, target) => { navigated(target); applyCSS() })
+  wc.on('did-navigate-in-page', (_event, target, isMainFrame) => { if (isMainFrame) navigated(target) })
+  wc.on('did-fail-load', (_event, code, description, validatedURL, isMainFrame) => {
+    if (!isMainFrame || code === -3 || !/^https?:/i.test(validatedURL) || wc.isDestroyed()) return
+    current.url = validatedURL; current.failedUrl = validatedURL; current.retryOnOnline = true; current.hermes = emptyHermes(); current.loading = false
+    scheduleSave(); update()
+    void wc.loadFile(join(__dirname, 'error.html'), { query: { message: `${description} (${code})`, url: validatedURL } }).catch(console.error)
+  })
+  wc.on('dom-ready', applyCSS)
+  wc.on('did-finish-load', applyCSS)
+  wc.on('context-menu', (_event, params) => pageMenu(wc, params))
+  installShortcuts(wc)
+  safeLoad(wc, url); layout()
+}
+function sendTab(action: string, value?: string) {
+  if (data && !data.failedUrl && sameOrigin(data.view.webContents.getURL(), state.baseUrl)) data.view.webContents.send('tab:command', action, value)
+}
+function select(id: string) { if (data?.hermes.tabs.some(tab => tab.id === id)) { sendTab('activate', id); data.view.webContents.focus() } }
+function closeTab(id: string) { if (data?.hermes.tabs.some(tab => tab.id === id && tab.closeable)) sendTab('close', id) }
+function navigate(route: string) {
+  if (!data || !ROUTES.some(item => item.path === route)) return
+  if (!data.failedUrl && sameOrigin(data.view.webContents.getURL(), state.baseUrl)) sendTab('navigate', route)
+  else { data.failedUrl = undefined; data.retryOnOnline = false; safeLoad(data.view.webContents, routeUrl(state.baseUrl, route)) }
+}
+function retry() { if (data?.failedUrl) { data.retryOnOnline = false; safeLoad(data.view.webContents, data.failedUrl) } }
+function online() { if (data?.failedUrl && data.retryOnOnline) retry() }
+function togglePrefs(force?: boolean) { prefsOpen = force ?? !prefsOpen; layout(); if (prefsOpen) win?.webContents.focus(); else data?.view.webContents.focus() }
+function historyAction(name: 'back' | 'forward' | 'reload' | 'hard-reload') {
+  if (!data) return
+  const wc = data.view.webContents, history = wc.navigationHistory
+  if (name === 'back' && history.canGoBack()) history.goBack()
+  if (name === 'forward' && history.canGoForward()) history.goForward()
+  if ((name === 'reload' || name === 'hard-reload') && data.failedUrl) retry()
+  else if (name === 'reload') wc.reload()
+  else if (name === 'hard-reload') wc.reloadIgnoringCache()
+}
+function command(name: string) {
+  const wc = data?.view.webContents, tabs = data?.hermes.tabs ?? []
+  switch (name) {
+    case 'new-tab': sendTab('new'); win?.show(); break
+    case 'close-tab': { const active = tabs.find(tab => tab.active); if (active) closeTab(active.id); break }
+    case 'previous-tab': case 'next-tab': { const tab = adjacentTab(tabs, name === 'previous-tab' ? -1 : 1); if (tab) select(tab.id); break }
+    case 'back': case 'forward': case 'reload': case 'hard-reload': historyAction(name); break
+    case 'zoom-in': if (wc) wc.setZoomLevel(Math.min(9, wc.getZoomLevel() + 0.5)); break
+    case 'zoom-out': if (wc) wc.setZoomLevel(Math.max(-9, wc.getZoomLevel() - 0.5)); break
+    case 'zoom-reset': wc?.setZoomLevel(0); break
+    case 'toggle-sidebar': state.sidebarVisible = !state.sidebarVisible; for (const item of windows) item.layout(); scheduleSave(); break
+    case 'preferences': togglePrefs(); break
+    case 'devtools': wc?.toggleDevTools(); break
+    default: if (/^tab-[1-9]$/.test(name)) { const tab = tabByNumber(tabs, Number(name.slice(4))); if (tab) select(tab.id) }
+  }
+}
+function installShortcuts(wc: WebContents) {
+  wc.on('before-input-event', (event, input) => {
+    if (input.type !== 'keyDown') return
+    const cmd = process.platform === 'darwin' ? input.meta : input.control
+    const key = input.key.toLowerCase(), code = input.code
+    let name = ''
+    if (input.control && !input.meta && !input.alt && key === 'tab') name = input.shift ? 'previous-tab' : 'next-tab'
+    else if (cmd && !input.alt) {
+      if (key === 't' && !input.shift && !input.control) name = 'new-tab'
+      else if (key === 'w' && !input.shift) name = 'close-tab'
+      else if (/^[1-9]$/.test(key) && !input.shift) name = `tab-${key}`
+      else if (code === 'BracketLeft' || key === '[' || key === '{') name = input.shift ? 'previous-tab' : 'back'
+      else if (code === 'BracketRight' || key === ']' || key === '}') name = input.shift ? 'next-tab' : 'forward'
+      else if (key === 'r') name = input.shift ? 'hard-reload' : 'reload'
+      else if ((key === '=' || key === '+') && !input.shift) name = 'zoom-in'
+      else if (key === '-' && !input.shift) name = 'zoom-out'
+      else if (key === '0' && !input.shift) name = 'zoom-reset'
+      else if (key === 's' && input.shift) name = 'toggle-sidebar'
+      else if (key === ',' && !input.shift) name = 'preferences'
+    } else if (cmd && input.alt && !input.shift && key === 'i') name = 'devtools'
+    if (name) { event.preventDefault(); command(name) }
+  })
+}
+function tabMenu(id: string) {
+  const tab = data?.hermes.tabs.find(item => item.id === id)
+  if (!win) return
+  Menu.buildFromTemplate([
+    { label: 'New Chat Tab', click: () => command('new-tab') },
+    { label: 'Close Tab', enabled: !!tab?.closeable, click: () => closeTab(id) },
+    { label: 'Reload App', click: () => command('reload') }
+  ]).popup({ window: win })
+}
+function pageMenu(wc: WebContents, params: Electron.ContextMenuParams) {
+  if (!win) return
+  const history = wc.navigationHistory
+  const items: MenuItemConstructorOptions[] = [
+    { label: 'Back', enabled: history.canGoBack(), click: () => history.goBack() },
+    { label: 'Forward', enabled: history.canGoForward(), click: () => history.goForward() },
+    { label: 'Reload', click: () => historyAction('reload') }
+  ]
+  if (params.linkURL) items.push({ type: 'separator' }, { label: 'Open Link', click: () => openLink(params.linkURL) }, { label: 'Copy Link', click: () => clipboard.writeText(params.linkURL) })
+  items.push({ type: 'separator' }, { role: 'cut', enabled: params.editFlags.canCut }, { role: 'copy', enabled: params.editFlags.canCopy }, { role: 'paste', enabled: params.editFlags.canPaste }, { type: 'separator' }, { label: 'Inspect Element', click: () => wc.inspectElement(params.x, params.y) })
+  Menu.buildFromTemplate(items).popup({ window: win })
+}
+  installShortcuts(win.webContents)
+  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+  win.webContents.on('will-navigate', event => event.preventDefault())
+  win.on('resize', () => { layout(); scheduleSave() }); win.on('move', scheduleSave)
+  win.on('focus', () => { lastActive = instance; scheduleSave() })
+  win.on('close', () => { if (!quitting && lastActive === instance) persist(instance) })
+  win.on('closed', () => {
+    windows.delete(instance)
+    if (lastActive === instance) lastActive = [...windows].at(-1)
+    if (!instance.data.view.webContents.isDestroyed()) instance.data.view.webContents.close()
+  })
+  win.once('ready-to-show', () => { if (!smoke) win.show() })
+  void win.loadFile(join(__dirname, 'index.html'))
+  createView(url)
+  const instance: MiraWindow = { win, data: data!, prefsOpen: () => prefsOpen, update, layout, applyCSS, command, navigate, select, closeTab, tabMenu, online, retry, togglePrefs, openLink }
+  windows.add(instance)
+  if (!lastActive) lastActive = instance
+  return instance
+}
+function installMenu() {
+  const item = (label: string, accelerator: string, name: string): MenuItemConstructorOptions => ({ label, accelerator, click: () => focused()?.command(name) })
+  const template: MenuItemConstructorOptions[] = [
+    { label: app.name, submenu: [{ role: 'about' }, { type: 'separator' }, item('Preferences…', 'CommandOrControl+,', 'preferences'), { type: 'separator' }, { role: 'services' }, { type: 'separator' }, { role: 'hide' }, { role: 'hideOthers' }, { role: 'unhide' }, { type: 'separator' }, { role: 'quit' }] },
+    { label: 'File', submenu: [{ id: 'new-window', label: 'New Window', accelerator: 'CommandOrControl+N', click: () => createMiraWindow(routeUrl(state.baseUrl), focused()?.win) }, item('New Chat Tab', 'CommandOrControl+T', 'new-tab'), item('Close Tab', 'CommandOrControl+W', 'close-tab')] },
+    { label: 'Edit', submenu: [{ role: 'undo' }, { role: 'redo' }, { type: 'separator' }, { role: 'cut' }, { role: 'copy' }, { role: 'paste' }, { role: 'pasteAndMatchStyle' }, { role: 'selectAll' }] },
+    { label: 'View', submenu: [item('Reload', 'CommandOrControl+R', 'reload'), item('Hard Reload', 'CommandOrControl+Shift+R', 'hard-reload'), { type: 'separator' }, item('Zoom In', 'CommandOrControl+=', 'zoom-in'), item('Zoom Out', 'CommandOrControl+-', 'zoom-out'), item('Actual Size', 'CommandOrControl+0', 'zoom-reset'), { type: 'separator' }, item('Toggle Sidebar', 'CommandOrControl+Shift+S', 'toggle-sidebar'), item('Toggle Developer Tools', 'CommandOrControl+Alt+I', 'devtools'), { role: 'togglefullscreen' }] },
+    { label: 'History', submenu: [item('Back', 'CommandOrControl+[', 'back'), item('Forward', 'CommandOrControl+]', 'forward')] },
+    { label: 'Window', submenu: [item('Previous Tab', 'CommandOrControl+Shift+[', 'previous-tab'), item('Next Tab', 'CommandOrControl+Shift+]', 'next-tab'), item('Previous Tab (Control)', 'Control+Shift+Tab', 'previous-tab'), item('Next Tab (Control)', 'Control+Tab', 'next-tab'), { type: 'separator' }, ...Array.from({ length: 9 }, (_, i) => item(i === 8 ? 'Select Last Tab' : `Select Tab ${i + 1}`, `CommandOrControl+${i + 1}`, `tab-${i + 1}`)), { type: 'separator' }, { role: 'minimize' }, { role: 'zoom' }, { role: 'front' }] }
+  ]
+  Menu.setApplicationMenu(Menu.buildFromTemplate(template))
+}
+async function runSmoke(instance: MiraWindow, goOnline: () => void, offlineRequests: () => number, closeServer: () => void) {
+  const { win, data, command } = instance
+  const waitFor = async (label: string, condition: () => boolean | Promise<boolean>) => {
+    const deadline = Date.now() + 8000
+    while (!await condition()) {
+      if (Date.now() > deadline) throw new Error(`Timed out waiting for ${label}`)
+      await new Promise(resolve => setTimeout(resolve, 30))
+    }
+  }
+  const assert = (condition: unknown, message: string) => { if (!condition) throw new Error(message) }
+  const timeout = setTimeout(() => { console.error('SMOKE FAILED: test timed out'); app.exit(1) }, 30000)
+  try {
+    await waitFor('shell and fixture', () => !win.webContents.isLoading() && !data.view.webContents.isLoading() && data.hermes.singleTitle === 'Robot scene graphs')
+    const wc = data.view.webContents, shellWC = win.webContents
+    const page = (script: string) => wc.executeJavaScript(script) as Promise<any>
+    const shellPage = (script: string) => shellWC.executeJavaScript(script) as Promise<any>
+    const shellTabs = () => shellPage('Array.from(document.querySelectorAll(".tab-title"), el => el.textContent)')
+    const nonce = await page('window.__bootNonce')
+    const unchanged = async () => assert(await page('window.__bootNonce') === nonce, 'The Hermes page reloaded unexpectedly')
+    assert(wc.session === session.fromPartition('persist:mira'), 'Incorrect session')
+    assert(await page('window.notificationHookReady === true'), 'Notification hook was not installed before page scripts')
+    await waitFor('default hidden nav', async () => await page('getComputedStyle(document.querySelector("[data-slot=global-nav]")).display') === 'none')
+    await waitFor('single chat title', async () => JSON.stringify(await shellTabs()) === JSON.stringify(['Robot scene graphs']))
+    await waitFor('single chat collapsed', async () => await page('document.querySelector("[data-slot=portal-session-tab]").getBoundingClientRect().height === 0 && document.querySelector("#header").getBoundingClientRect().height === 0 && document.querySelector("#tool-strip").getBoundingClientRect().height > 0'))
+    await page('document.querySelector(".portal-session-tab-title").textContent = "Hermes"')
+    await waitFor('single chat title matching app name', async () => (await shellTabs())[0] === 'Hermes')
+    await page('window.fixtureRender()')
+    await waitFor('restored single chat title', async () => (await shellTabs())[0] === 'Robot scene graphs')
+    await page('document.querySelector(\'[data-session-key="42"] [data-slot="row-button"]\').click()')
+    await waitFor('single row replaces single chat', async () => data.hermes.tabs.length === 0 && (await shellTabs())[0] === 'm365 proxy')
+    await page('window.fixtureReset()')
+    await waitFor('reset single chat', async () => (await shellTabs())[0] === 'Robot scene graphs')
+    await page('document.querySelector("#header").append(document.createElement("button"))')
+    await waitFor('header controls retained', async () => await page('document.querySelector("#header").getBoundingClientRect().height > 0'))
+    await page('document.querySelector("#header > button").remove()')
+    await shellPage('document.querySelector("#preferences").click()')
+    await waitFor('preferences', () => instance.prefsOpen())
+    await shellPage('document.querySelector("#hide-inner-nav").click()')
+    await waitFor('visible nav toggle', async () => await page('getComputedStyle(document.querySelector("[data-slot=global-nav]")).display') !== 'none')
+    await shellPage('document.querySelector("#hide-inner-nav").click()')
+    await waitFor('hidden nav toggle', async () => await page('getComputedStyle(document.querySelector("[data-slot=global-nav]")).display') === 'none')
+    await shellPage('document.querySelector("#close-preferences").click()')
+    await shellPage('document.querySelector("#new-tab").click()')
+    await waitFor('single plus creates two tabs', () => data.hermes.tabs.length === 2 && data.hermes.tabs[1].active)
+    await waitFor('plus mirrored', async () => JSON.stringify(await shellTabs()) === JSON.stringify(['Robot scene graphs', 'New chat 1']))
+    await waitFor('multi strip collapsed', async () => await page('document.querySelector("#chat-strip").getBoundingClientRect().height === 0 && document.querySelector("#header").getBoundingClientRect().height === 0'))
+    await unchanged()
+    await shellPage('document.querySelector(\'[data-tab-id="session:new1"] .tab-close\').click()')
+    await waitFor('return to single', () => data.hermes.tabs.length === 0 && data.hermes.singleTitle === 'Robot scene graphs')
+    wc.sendInputEvent({ type: 'keyDown', keyCode: 'T', modifiers: ['meta'] }); wc.sendInputEvent({ type: 'keyUp', keyCode: 'T', modifiers: ['meta'] })
+    await waitFor('Cmd+T from single', () => data.hermes.tabs.length === 2 && data.hermes.tabs[1].title === 'New chat 2')
+    await unchanged()
+    await waitFor('new tab rendered', async () => (await shellTabs()).includes('New chat 2'))
+    await shellPage('document.querySelector(\'[data-tab-id="session:new2"] .tab-close\').click()')
+    await waitFor('single after close', () => data.hermes.tabs.length === 0)
+    await shellPage('document.querySelector(".tab-blank").dispatchEvent(new MouseEvent("dblclick", {bubbles:true}))')
+    await waitFor('double click tab bar', () => data.hermes.tabs.length === 2 && data.hermes.tabs[1].title === 'New chat 3')
+    await shellPage('document.querySelectorAll(".tab")[0].click()')
+    await waitFor('switch tab', () => data.hermes.tabs[0]?.active === true)
+    await page('document.querySelector(\'[data-tree-tab="workspace"]\').setAttribute("aria-label", "Renamed chat"); const l=document.querySelector("#list"); l.prepend(l.lastElementChild)')
+    await waitFor('rename and reorder', async () => JSON.stringify(await shellTabs()) === JSON.stringify(['New chat 3', 'Renamed chat']))
+    await page('window.fixtureRender()')
+    await waitFor('original tab order', async () => JSON.stringify(await shellTabs()) === JSON.stringify(['Robot scene graphs', 'New chat 3']))
+    await page('document.querySelector(\'[data-session-key="42"] [data-slot="row-button"] span\').click()')
+    await waitFor('single row replaces active', () => data.hermes.tabs.length === 2 && data.hermes.tabs[0].title === 'm365 proxy')
+    assert(await page('window.gestures.at(-1).newTab === false'), 'Single click opened a new tab')
+    await page('const row99 = document.querySelector(\'[data-session-key="99"] [data-slot="row-button"]\'); row99.dispatchEvent(new MouseEvent("click", {bubbles:true,cancelable:true,button:0,detail:1})); row99.dispatchEvent(new MouseEvent("click", {bubbles:true,cancelable:true,button:0,detail:2})); row99.dispatchEvent(new MouseEvent("dblclick", {bubbles:true,cancelable:true,button:0,detail:2}))')
+    await waitFor('double click opens new tab', () => data.hermes.tabs.length === 3 && data.hermes.tabs[2].title === 'Another chat')
+    assert(await page('window.gestures.at(-1).meta === true'), 'Double click did not dispatch Cmd+Click')
+    await page('document.querySelector(\'[data-session-key="42"] button\').dispatchEvent(new MouseEvent("dblclick", {bubbles:true, cancelable:true}))')
+    assert(await page('window.gestures.length === 4'), 'Row action was treated as a chat double-click')
+    await page('document.querySelector(\'[data-session-key="42"] [data-slot="row-button"]\').dispatchEvent(new MouseEvent("click", {bubbles:true,cancelable:true,metaKey:true,button:0}))')
+    await waitFor('Cmd+click opens tab', () => data.hermes.tabs.length === 4)
+    await page('document.querySelector(\'[data-session-key="99"] [data-slot="row-button"]\').dispatchEvent(new MouseEvent("auxclick", {bubbles:true,cancelable:true,button:1}))')
+    await waitFor('middle click opens tab', () => data.hermes.tabs.length === 5)
+    await unchanged()
+    await page('document.querySelector(\'[data-tree-tab="session:new3"] [data-slot="pane-tab-close"]\').remove()')
+    await shellPage('document.querySelector(\'[data-tab-id="session:new3"] .tab-close\').click()')
+    await waitFor('Delete close fallback', () => data.hermes.tabs.length === 4)
+    command('tab-1'); await waitFor('Cmd+1 target', () => data.hermes.tabs[0].active === true)
+    command('close-tab'); await new Promise(resolve => setTimeout(resolve, 50)); assert(data.hermes.tabs.length === 4, 'Pinned tab was closed')
+    command('tab-9'); await waitFor('last tab', () => data.hermes.tabs[3].active === true)
+    command('previous-tab'); await waitFor('previous tab', () => data.hermes.tabs[2].active === true)
+    for (const [route, spot] of [['/profiles', 'profiles'], ['/connections', 'capabilities'], ['/capabilities', 'market'], ['/artifacts', 'artifacts'], ['/cron', 'cron'], ['/', 'chat']]) {
+      await shellPage(`document.querySelector('[data-route="${route}"]').click()`)
+      await waitFor(`rail ${route}`, async () => await page('window.navClicks.at(-1)') === spot && await page('location.hash') === `#${route}` && await shellPage(`document.querySelector('[data-route="${route}"]').classList.contains('active')`))
+    }
+    await unchanged()
+    assert(await page('!document.querySelector(\'[aria-label="Hermes Market"]\').hasAttribute("data-nav-spot")'), 'Market fixture incorrectly has a nav spot')
+    await page('window.savedMarket = document.querySelector(\'[aria-label="Hermes Market"]\'); window.savedMarket.remove()')
+    await shellPage('document.querySelector(\'[data-route="/capabilities"]\').click()')
+    await waitFor('market hash fallback', () => data.url.endsWith('#/capabilities'))
+    await page('document.querySelector(\'[data-slot="global-nav"]\').append(window.savedMarket); window.savedConnections = document.querySelector(\'[aria-label="Connections"]\'); window.savedConnections.remove()')
+    await shellPage('document.querySelector(\'[data-route="/connections"]\').click()')
+    await waitFor('connections hash fallback', () => data.url.endsWith('#/connections'))
+    await page('document.querySelector(\'[data-slot="global-nav"]\').append(window.savedConnections)')
+    let cmdKAllowed = false
+    wc.once('before-input-event', (event, input) => { cmdKAllowed = input.key.toLowerCase() === 'k' && input.meta && !event.defaultPrevented })
+    wc.sendInputEvent({ type: 'keyDown', keyCode: 'K', modifiers: ['meta'] }); wc.sendInputEvent({ type: 'keyUp', keyCode: 'K', modifiers: ['meta'] })
+    await waitFor('Cmd+K passthrough', () => cmdKAllowed)
+    await shellPage('document.querySelector(\'[data-route="/cron"]\').click()')
+    await waitFor('non-chat hides tab strip', async () => data.url.endsWith('#/cron') && data.hermes.tabs.length === 0 && await page('!document.querySelector("#chat-strip") && !document.querySelector("[data-slot=portal-session-tab]")'))
+    command('new-tab'); await waitFor('new tab after returning to chat', () => data.hermes.tabs.length === 5 && data.hermes.tabs[4].active)
+    assert(await page('window.navClicks.at(-1) === "chat" && location.hash === "#/"'), 'New tab did not return to chat')
+    await page('window.navClicksBeforeShortcut = window.navClicks.length; document.querySelector("#chat-strip button[aria-label]")?.remove()')
+    await shellPage('document.querySelector("#new-tab").click()')
+    await waitFor('new tab via Cmd+Ctrl+T without clicking chat nav', () => data.hermes.tabs.length === 6 && data.hermes.tabs[5].active)
+    assert(await page('window.shortcutNewTabCount === 1 && window.navClicks.length === window.navClicksBeforeShortcut'), 'New tab on chat route clicked chat nav instead of dispatching shortcut')
+    await shellPage('document.querySelector(\'[data-route="/settings"]\').click()')
+    await waitFor('settings hash fallback', () => data.url.endsWith('#/settings'))
+    await unchanged()
+    const target = `${state.baseUrl}/popup?source=chat#/session/42`
+    const firstUrl = wc.getURL()
+    await page(`window.open(${JSON.stringify(target)}, '_blank')`)
+    await waitFor('second window', () => windows.size === 2)
+    const second = [...windows].find(item => item !== instance)!
+    const parentBounds = win.getBounds(), childBounds = second.win.getBounds()
+    assert(childBounds.x === parentBounds.x + 28 && childBounds.y === parentBounds.y + 28, 'Second window is not offset from its parent')
+    await waitFor('second window URL', () => !second.data.view.webContents.isLoading() && second.data.view.webContents.getURL() === target)
+    assert(second.data.view.webContents.session === wc.session, 'Windows do not share the Mira session')
+    assert(wc.getURL() === firstUrl, 'Popup replaced the original URL')
+    await unchanged()
+    await waitFor('second shell', () => !second.win.webContents.isLoading() && second.data.hermes.singleTitle === 'Robot scene graphs')
+    await second.win.webContents.executeJavaScript('document.querySelector(\'[data-route="/cron"]\').click()')
+    await waitFor('second window non-chat route', () => second.data.url.endsWith('#/cron'))
+    await second.win.webContents.executeJavaScript('document.querySelector("#new-tab").click()')
+    await waitFor('second window single chat restored and new tab opened', () => second.data.hermes.tabs.length === 2)
+    assert(second.data.url.endsWith('#/'), 'Second window did not navigate back to chat')
+    assert(data.hermes.tabs.length === 6, 'Second window action affected first window')
+    const newWindowItem = Menu.getApplicationMenu()?.getMenuItemById('new-window')
+    assert(newWindowItem?.accelerator === 'CommandOrControl+N', 'New Window menu shortcut missing')
+    const secondWC = second.data.view.webContents
+    second.win.close()
+    await waitFor('second window cleanup', () => windows.size === 1 && second.win.isDestroyed() && secondWC.isDestroyed())
+    assert(!win.isDestroyed() && wc.getURL() === firstUrl, 'Closing second window affected first')
+    newWindowItem!.click(null, win, shellWC)
+    await waitFor('new window menu action', () => windows.size === 2)
+    const menuWindow = [...windows].find(item => item !== instance)!
+    await waitFor('menu window loaded', () => menuWindow.data.view.webContents.getURL() === routeUrl(state.baseUrl))
+    menuWindow.win.close()
+    await waitFor('menu window cleanup', () => windows.size === 1)
+    await unchanged()
+    safeLoad(wc, `${state.baseUrl}/offline/#/cron`)
+    await waitFor('error page', () => !!data?.failedUrl && wc.getURL().startsWith('file:') && !wc.isLoading())
+    assert(await page('!!document.querySelector("#retry") && !!document.querySelector("#change-server")'), 'Error page controls missing')
+    goOnline(); await page('window.dispatchEvent(new Event("online"))')
+    await waitFor('online retry', () => !data?.failedUrl && wc.getURL().includes('/offline/') && !wc.isLoading())
+    assert(offlineRequests() >= 2, 'The failed page was not retried')
+    console.log('SMOKE PASS: single/multi chat tabs, row gestures, rail navigation, no-reload operation, independent windows, offline retry')
+    clearTimeout(timeout); closeServer(); app.exit(0)
+  } catch (error) {
+    console.error('SMOKE FAILED:', error)
+    try { console.error('Smoke page state:', data.url, data.hermes, await data.view.webContents.executeJavaScript('({hash: location.hash, nav: window.navClicks, header: document.querySelector("#header")?.innerHTML})')) } catch { /* page may have gone away */ }
+    app.exit(1)
+  }
+}
+
+app.whenReady().then(async () => {
+  statePath = join(app.getPath('userData'), 'state.json'); state = loadState(statePath)
+  let smokeServer: ReturnType<typeof createServer> | undefined
+  let smokeOffline = true, smokeOfflineRequests = 0
+  if (smoke) {
+    process.on('uncaughtException', error => { console.error('SMOKE FAILED: uncaught exception', error); app.exit(1) })
+    process.on('unhandledRejection', error => { console.error('SMOKE FAILED: unhandled rejection', error); app.exit(1) })
+    smokeServer = createServer((request, response) => {
+      if (request.url?.startsWith('/offline/')) { smokeOfflineRequests++; if (smokeOffline) { response.destroy(); return } }
+      response.writeHead(200, { 'Content-Type': 'text/html' }); response.end(smokeFixture)
+    })
+    await new Promise<void>((resolve, reject) => { smokeServer!.once('error', reject); smokeServer!.listen(0, '127.0.0.1', resolve) })
+    const address = smokeServer.address()
+    if (!address || typeof address === 'string') throw new Error('Could not start smoke server')
+    state.baseUrl = `http://127.0.0.1:${address.port}`; state.tabs = [routeUrl(state.baseUrl)]; state.activeIndex = 0
+  }
+  nativeTheme.themeSource = state.theme
+  const allowed = new Set(['media', 'notifications', 'clipboard-read', 'clipboard-sanitized-write', 'fullscreen'])
+  const shared = session.fromPartition('persist:mira')
+  shared.setPermissionCheckHandler((wc, permission, origin) => (!wc || !!fromApp(wc)) && sameOrigin(origin, state.baseUrl) && allowed.has(permission))
+  shared.setPermissionRequestHandler((wc, permission, callback, details) => callback(!!fromApp(wc) && sameOrigin(details.requestingUrl, state.baseUrl) && sameOrigin(wc.getURL(), state.baseUrl) && allowed.has(permission)))
+  ipcMain.on('shell:action', (event, action: string, payload: unknown) => {
+    const owner = fromShell(event.sender)
+    if (!owner) return
+    if (action === 'ready') owner.update()
+    else if (action === 'navigate' && payload && typeof payload === 'object') { const value = payload as { route?: unknown }; if (typeof value.route === 'string') owner.navigate(value.route) }
+    else if (action === 'select-tab' && typeof payload === 'string') owner.select(payload)
+    else if (action === 'close-tab' && typeof payload === 'string') owner.closeTab(payload)
+    else if (action === 'tab-menu' && typeof payload === 'string') owner.tabMenu(payload)
+    else if (action === 'hide-inner-nav' && typeof payload === 'boolean') { state.hideInnerNav = payload; for (const item of windows) { item.applyCSS(); item.update() } scheduleSave() }
+    else if (action === 'online') owner.online()
+    else if (['new-tab', 'back', 'forward', 'reload', 'preferences'].includes(action)) owner.command(action)
+  })
+  ipcMain.handle('shell:preferences', (event, value: unknown) => {
+    const owner = fromShell(event.sender)
+    if (!owner || !value || typeof value !== 'object') return 'Invalid preferences.'
+    const input = value as Record<string, unknown>
+    let base: string
+    try { if (typeof input.baseUrl !== 'string') throw new Error(); base = normalizeBaseUrl(input.baseUrl) } catch { return 'Enter a valid HTTP or HTTPS server URL without credentials.' }
+    if (typeof input.sidebarVisible !== 'boolean' || typeof input.hideInnerNav !== 'boolean' || !['system', 'light', 'dark'].includes(String(input.theme))) return 'Invalid preferences.'
+    const old = state.baseUrl
+    state.baseUrl = base; state.sidebarVisible = input.sidebarVisible; state.hideInnerNav = input.hideInnerNav; state.theme = input.theme as Theme
+    nativeTheme.themeSource = state.theme
+    for (const item of windows) {
+      const data = item.data
+      if (base !== old && (sameOrigin(data.url, old) || data.failedUrl)) { const url = routeUrl(base, routeFromUrl(data.url)); data.url = url; data.failedUrl = undefined; data.retryOnOnline = false; safeLoad(data.view.webContents, url) }
+      else item.applyCSS()
+      item.layout()
+    }
+    owner.togglePrefs(false); persist(); return null
+  })
+  ipcMain.on('tab:hermes-tabs', (event, value: HermesSnapshot) => {
+    const owner = fromApp(event.sender)
+    if (!owner || !sameOrigin(event.sender.getURL(), state.baseUrl) || !value || !Array.isArray(value.tabs) || typeof value.title !== 'string' || typeof value.hash !== 'string' || (value.singleTitle !== undefined && typeof value.singleTitle !== 'string')) return
+    owner.data.hermes = value; owner.update()
+  })
+  ipcMain.on('tab:open-link', (event, url: unknown) => { if (typeof url === 'string') fromApp(event.sender)?.openLink(url) })
+  ipcMain.on('tab:retry', event => { const owner = fromApp(event.sender); if (owner?.data.failedUrl && event.sender.getURL().startsWith('file:')) owner.retry() })
+  ipcMain.on('tab:preferences', event => { const owner = fromApp(event.sender); if (owner?.data.failedUrl && event.sender.getURL().startsWith('file:')) { owner.togglePrefs(true); owner.win.show(); owner.win.focus() } })
+  ipcMain.on('tab:online', event => fromApp(event.sender)?.online())
+  ipcMain.on('tab:notification-click', event => { const owner = fromApp(event.sender); if (owner && sameOrigin(event.sender.getURL(), state.baseUrl)) { owner.win.show(); owner.win.focus(); owner.data.view.webContents.focus() } })
+  nativeTheme.on('updated', () => { for (const item of windows) { item.win.setBackgroundColor(nativeTheme.shouldUseDarkColors ? '#252525' : '#f7f6f3'); item.update() } })
+  installMenu(); const primary = createMiraWindow()
+  if (smoke) void runSmoke(primary, () => { smokeOffline = false }, () => smokeOfflineRequests, () => smokeServer?.close())
+}).catch(error => { console.error('Startup failed:', error); app.exit(1) })
+app.on('before-quit', () => { quitting = true; clearTimeout(saveTimer); persist() })
+app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit() })
+app.on('activate', () => { const owner = focused(); if (owner) { owner.win.show(); owner.win.focus() } else createMiraWindow() })

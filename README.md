@@ -1,0 +1,61 @@
+# Hermes-electron
+
+A lightweight macOS Electron wrapper for the [Hermes Agent](https://github.com/NousResearch/hermes-agent) web app. It runs one sandboxed `WebContentsView` per window sharing a persistent session, mirrors Hermes's chat tabs into a native macOS top tab bar, and puts Hermes's navigation in a slim persistent sidebar rail without bundling the full desktop runtime.
+
+## Download
+
+Grab the latest macOS (Apple Silicon) `.dmg` from the [GitHub Releases](https://github.com/Baral-Labs/Hermes-electron/releases/latest) page and drag `Hermes Electron.app` into `/Applications`.
+
+Builds are unsigned and not notarized by Apple, so macOS blocks the first launch. Either approve it in **System Settings > Privacy & Security > Open Anyway**, or run:
+
+```sh
+xattr -rd com.apple.quarantine "/Applications/Hermes Electron.app"
+```
+
+## Connecting to your Hermes server
+
+By default, the app points at `http://127.0.0.1:9119` (the default `hermes webapp` port). To connect to a remote machine (over Tailscale, LAN, or a custom HTTPS domain), open Shell Preferences from the bottom-left gear icon or **⌘,** and set your **Server URL**.
+
+Cookies and web storage persist across restarts. The server URL, window bounds, and preferences are saved in `state.json` under `app.getPath('userData')` (`~/Library/Application Support/Hermes Electron` on macOS).
+
+## Tabs, sidebar, and shortcuts
+
+- **Mirrored native tabs:** Hermes's internal chat tabs are mirrored into the native top tab bar with zero page reloads when switching, creating, or closing tabs.
+- **VS Code-style chat rows:** Single-click a chat in the sidebar to switch inside the active tab; double-click or **⌘Click** to open it in a new tab.
+- **Persistent rail:** Click any rail icon to navigate without a full reload. Hermes's built-in left sidebar is hidden by default and can be toggled back on in Shell Preferences. Toggle the shell rail with **⌘⇧S**.
+- **Multi-window:** Right-click a chat and choose Open in New Window (or press **⌘N**) to open an independent window sharing the same login session. External HTTP(S) links open in your default browser.
+
+| Shortcut | Action |
+| --- | --- |
+| ⌘N | New window |
+| ⌘T / ⌘W | New / close chat tab |
+| ⌘1-8 / ⌘9 | Select tab / last tab |
+| ⌘⇧[ / ⌘⇧] | Previous / next tab |
+| Ctrl⇧Tab / CtrlTab | Previous / next tab |
+| ⌘[ / ⌘] | Back / forward |
+| ⌘R / ⌘⇧R | Reload / hard reload |
+| ⌘= / ⌘- / ⌘0 | Zoom in / out / reset |
+| ⌘⇧S / ⌘, | Toggle sidebar / shell preferences |
+| ⌘⌥I | Developer tools for the active tab |
+
+**⌘K** is left untouched for Hermes's own command palette.
+
+## Build from source
+
+Requires Node.js 22+, npm, and macOS for packaging.
+
+```sh
+npm install --legacy-peer-deps
+npm start                 # development launch
+npm run typecheck
+npm test
+npm run smoke             # headless Electron smoke test against a local Hermes fixture
+npm run pack              # dist/mac-arm64/Hermes Electron.app
+npm run dist              # clean dist/ + arm64 DMG and unpacked app
+```
+
+Always bump `package.json` (and `package-lock.json`) before building a new release.
+
+## License
+
+Licensed under the [GNU General Public License v3.0](LICENSE).
