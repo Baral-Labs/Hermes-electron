@@ -17,6 +17,9 @@ const STRIP_CSS = `
 const WORKSPACE_CSS = `
   html[data-mira-workspace-mode="profile"] [data-slot="pinned-section"] { display: none !important; }
   html[data-mira-workspace-mode="profile"] [data-slot="agent-group"]:not([data-mira-workspace-match="true"]) { display: none !important; }
+  html[data-mira-workspace-mode="profile"] [data-slot="agent-section"] > [data-slot="sidebar-section-label"],
+  html[data-mira-workspace-mode="profile"] [data-slot="gateway-heading"],
+  html[data-mira-workspace-mode="profile"] [data-slot="agent-group"][data-mira-workspace-match="true"] > [data-slot="agent-heading"] { display: none !important; }
   html[data-mira-workspace-mode="pinned"] [data-slot="agent-section"],
   html[data-mira-workspace-mode="pinned"] [data-slot="agent-group"] { display: none !important; }
 `
