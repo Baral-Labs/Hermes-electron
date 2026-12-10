@@ -1,5 +1,6 @@
 import { contextBridge, ipcRenderer, webFrame } from 'electron'
 import type { HermesSnapshot } from './tabs'
+import { parseAgentGroupLabel, profileIdFromFilter, normalizeWorkspaceFilter, type HermesProfile, type WorkspaceFilter } from './workspaces'
 
 contextBridge.exposeInMainWorld('miraTab', {
   notificationClick: () => ipcRenderer.send('tab:notification-click'),
@@ -35,8 +36,39 @@ function tabElement(strip: HTMLElement | undefined, id: string): HTMLElement | n
 }
 let lastSnapshot = ''
 let scheduled = false
+let currentWorkspace: WorkspaceFilter = 'all'
+let workspaceCommand = 0
+const agentGroupSelector = '[data-slot="agent-group"]'
+function agentGroupLabel(group: Element): string {
+  return group.getAttribute('aria-label')?.trim() || group.querySelector('[data-slot="agent-heading"]')?.textContent?.trim() || ''
+}
+function matchingAgentGroup(filter: WorkspaceFilter): Element | undefined {
+  const id = profileIdFromFilter(filter)
+  if (!id) return undefined
+  return Array.from(document.querySelectorAll(agentGroupSelector)).find(group => parseAgentGroupLabel(agentGroupLabel(group)).id === id)
+}
+function applyWorkspace(filter: WorkspaceFilter) {
+  currentWorkspace = normalizeWorkspaceFilter(filter)
+  const match = matchingAgentGroup(currentWorkspace)
+  document.querySelectorAll(agentGroupSelector).forEach(group => {
+    if (group === match) {
+      if (group.getAttribute('data-mira-workspace-match') !== 'true') group.setAttribute('data-mira-workspace-match', 'true')
+    } else if (group.hasAttribute('data-mira-workspace-match')) group.removeAttribute('data-mira-workspace-match')
+  })
+  const mode = currentWorkspace === 'all' ? null : currentWorkspace === 'pinned' ? 'pinned' : match ? 'profile' : null
+  const root = document.documentElement
+  if (mode && root.getAttribute('data-mira-workspace-mode') !== mode) root.setAttribute('data-mira-workspace-mode', mode)
+  else if (!mode && root.hasAttribute('data-mira-workspace-mode')) root.removeAttribute('data-mira-workspace-mode')
+}
 function scan() {
   scheduled = false
+  applyWorkspace(currentWorkspace)
+  const profiles: HermesProfile[] = Array.from(document.querySelectorAll(agentGroupSelector)).flatMap(group => {
+    const ariaLabel = agentGroupLabel(group)
+    if (!ariaLabel) return []
+    const working = group.querySelector('[data-slot="agent-heading"][data-working]')
+    return [{ ...parseAgentGroupLabel(ariaLabel), working: !!working && working.getAttribute('data-working') !== 'false', active: group.getAttribute('aria-current') === 'true' || !!group.querySelector('[data-slot="agent-heading"][data-active-agent]') }]
+  })
   const strip = primaryStrip()
   const single = !strip ? document.querySelector<HTMLElement>('[data-slot="portal-session-tab"]') : null
   const mirrored = strip || single
@@ -50,7 +82,8 @@ function scan() {
       active: el.getAttribute('data-active') === 'true' || el.getAttribute('aria-selected') === 'true',
       closeable: el.hasAttribute('data-closeable'), pinned: el.hasAttribute('data-pinned-tab')
     })).filter(tab => tab.id) : [],
-    title: document.title, singleTitle, hash: location.hash
+    title: document.title, singleTitle, hash: location.hash,
+    profiles, hasPinned: !!document.querySelector('[data-slot="pinned-section"]')
   }
   const serialized = JSON.stringify(snapshot)
   if (serialized !== lastSnapshot) { lastSnapshot = serialized; ipcRenderer.send('tab:hermes-tabs', snapshot) }
@@ -71,6 +104,35 @@ const nonChatPrefixes = ['/profiles', '/agents', '/connections', '/capabilities'
 function isOnChatRoute(): boolean {
   const raw = (location.hash || '#/').replace(/^#/, '').split('?')[0] || '/'
   return !nonChatPrefixes.some(prefix => raw === prefix || raw.startsWith(`${prefix}/`))
+}
+function selectWorkspace(value: unknown) {
+  const filter = normalizeWorkspaceFilter(value)
+  const command = ++workspaceCommand
+  applyWorkspace(filter)
+  const returning = !isOnChatRoute()
+  if (returning) {
+    const chat = document.querySelector<HTMLElement>('[data-slot="global-nav"] [data-nav-spot="chat"]')
+    if (chat) chat.click(); else location.hash = '#/'
+  }
+  if (filter === 'all') return
+  const deadline = Date.now() + (returning ? 300 : 0)
+  const expand = () => {
+    if (command !== workspaceCommand) return
+    const section = filter === 'pinned' ? document.querySelector('[data-slot="pinned-section"]') : matchingAgentGroup(filter)
+    if (section && isOnChatRoute()) {
+      if (filter === 'pinned') {
+        if (section.getAttribute('data-open') === 'false') section.querySelector<HTMLButtonElement>('button')?.click()
+      } else {
+        const button = section.querySelector<HTMLButtonElement>('[data-slot="agent-heading"] button[aria-expanded="false"], button[aria-expanded="false"]')
+        button?.click()
+      }
+      applyWorkspace(filter)
+    }
+    // Hermes may replace the sidebar after the navigation event; follow the new
+    // section briefly as well as waiting for it to appear in the first place.
+    if (returning && Date.now() < deadline) setTimeout(expand, 20)
+  }
+  expand()
 }
 function dispatchNewTabShortcut() {
   const isMac = navigator.platform.toLowerCase().includes('mac')
@@ -112,9 +174,12 @@ function openNewTab() {
   wait()
 }
 
-ipcRenderer.on('tab:command', (_event, action: string, value?: string) => {
+ipcRenderer.on('tab:command', (_event, action: string, value?: string, restore?: boolean) => {
   const strip = primaryStrip()
-  if (action === 'activate' && value) {
+  if (action === 'workspace') {
+    if (restore) { workspaceCommand++; applyWorkspace(normalizeWorkspaceFilter(value)) }
+    else selectWorkspace(value)
+  } else if (action === 'activate' && value) {
     tabElement(strip, value)?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
   } else if (action === 'close' && value) {
     const el = tabElement(strip, value)

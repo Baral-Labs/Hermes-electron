@@ -6,12 +6,19 @@ import { matchRoute, normalizeBaseUrl, routeFromUrl, routeUrl, sameOrigin, ROUTE
 import { loadState, saveState, type State, type Theme } from './state'
 import type { ShellSnapshot } from './types'
 import { smokeFixture } from './smoke-fixture'
+import { normalizeWorkspaceFilter, profileByShortcut, profileFilter, resolveWorkspaceFilter, type WorkspaceFilter } from './workspaces'
 
 const BAR = 38, RAIL = 52, PANEL = 320
 const NAV_CSS = '[data-slot="global-nav"], .portal-global-nav { display: none !important; }'
 const STRIP_CSS = `
   [data-mira-mirrored-strip="true"] { height: 0 !important; min-height: 0 !important; max-height: 0 !important; overflow: hidden !important; opacity: 0 !important; pointer-events: none !important; margin: 0 !important; padding: 0 !important; border: 0 !important; flex: 0 0 0 !important; }
   :not(html):not(body):has(> [data-mira-mirrored-strip="true"]:only-child) { height: 0 !important; min-height: 0 !important; max-height: 0 !important; border: 0 !important; padding: 0 !important; margin: 0 !important; overflow: hidden !important; flex: 0 0 0 !important; }
+`
+const WORKSPACE_CSS = `
+  html[data-mira-workspace-mode="profile"] [data-slot="pinned-section"] { display: none !important; }
+  html[data-mira-workspace-mode="profile"] [data-slot="agent-group"]:not([data-mira-workspace-match="true"]) { display: none !important; }
+  html[data-mira-workspace-mode="pinned"] [data-slot="agent-section"],
+  html[data-mira-workspace-mode="pinned"] [data-slot="agent-group"] { display: none !important; }
 `
 const smoke = process.argv.includes('--smoke-test')
 app.setName('Hermes Electron')
@@ -31,12 +38,21 @@ interface MiraWindow {
   win: BrowserWindow; data: AppView; prefsOpen: () => boolean
   update: () => void; layout: () => void; applyCSS: () => void; command: (name: string) => void
   navigate: (route: string) => void; select: (id: string) => void; closeTab: (id: string) => void
+  setWorkspace: (filter: WorkspaceFilter) => void
   tabMenu: (id: string) => void; online: () => void; retry: () => void
   togglePrefs: (force?: boolean) => void; openLink: (url: string) => void
 }
 const windows = new Set<MiraWindow>()
 let lastActive: MiraWindow | undefined
-const emptyHermes = (): HermesSnapshot => ({ tabs: [], title: '', hash: '' })
+const emptyHermes = (): HermesSnapshot => ({ tabs: [], title: '', hash: '', profiles: [], hasPinned: false })
+
+function isHermesSnapshot(value: unknown): value is HermesSnapshot {
+  if (!value || typeof value !== 'object') return false
+  const input = value as Record<string, unknown>
+  if (!Array.isArray(input.tabs) || typeof input.title !== 'string' || typeof input.hash !== 'string' || (input.singleTitle !== undefined && typeof input.singleTitle !== 'string') || !Array.isArray(input.profiles) || typeof input.hasPinned !== 'boolean') return false
+  return input.tabs.every(tab => tab && typeof tab === 'object' && typeof tab.id === 'string' && typeof tab.title === 'string' && typeof tab.active === 'boolean' && typeof tab.closeable === 'boolean' && typeof tab.pinned === 'boolean') &&
+    input.profiles.every(profile => profile && typeof profile === 'object' && typeof profile.id === 'string' && typeof profile.label === 'string' && typeof profile.gateway === 'string' && typeof profile.working === 'boolean' && typeof profile.active === 'boolean')
+}
 
 function safeLoad(wc: WebContents, url: string) { void wc.loadURL(url).catch(() => { /* did-fail-load renders the error */ }) }
 function fromApp(wc: WebContents) { return [...windows].find(item => item.data.view.webContents === wc) }
@@ -72,8 +88,10 @@ function snapshot(): ShellSnapshot {
   const tabs = data?.pendingNewTab
     ? [...baseTabs.map(tab => ({ ...tab, active: false })), { ...common, id: '__pending_new__', title: 'New chat…', loading: true, active: true, closeable: false, pinned: false }]
     : baseTabs
+  const profiles = data?.hermes.profiles ?? [], hasPinned = data?.hermes.hasPinned ?? false
   return {
     tabs,
+    profiles, hasPinned, workspaceFilter: resolveWorkspaceFilter(state.workspaceFilter, profiles, hasPinned),
     sidebarVisible: state.sidebarVisible, prefsOpen, hideInnerNav: state.hideInnerNav,
     theme: state.theme, dark: nativeTheme.shouldUseDarkColors, baseUrl: state.baseUrl, platform: process.platform
   }
@@ -115,7 +133,7 @@ function applyCSS() {
       else if (!wc.isDestroyed()) void wc.removeInsertedCSS(key).catch(() => {})
     }).catch(() => {})
   }
-  insert(STRIP_CSS, 'stripKey')
+  insert(STRIP_CSS + WORKSPACE_CSS, 'stripKey')
   if (state.hideInnerNav) insert(NAV_CSS, 'navKey')
 }
 function createView(url: string) {
@@ -144,7 +162,8 @@ function createView(url: string) {
     void wc.loadFile(join(__dirname, 'error.html'), { query: { message: `${description} (${code})`, url: validatedURL } }).catch(console.error)
   })
   wc.on('dom-ready', applyCSS)
-  wc.on('did-finish-load', applyCSS)
+  // Restoring a saved filter must not navigate away from the loaded route.
+  wc.on('did-finish-load', () => { applyCSS(); sendTab('workspace', state.workspaceFilter, true) })
   wc.on('context-menu', (_event, params) => pageMenu(wc, params))
   installShortcuts(wc)
   safeLoad(wc, url); layout()
@@ -162,8 +181,20 @@ function startPendingNewTab() {
   }
   update()
 }
-function sendTab(action: string, value?: string) {
-  if (data && !data.failedUrl && sameOrigin(data.view.webContents.getURL(), state.baseUrl)) data.view.webContents.send('tab:command', action, value)
+function sendTab(action: string, value?: string, restore?: boolean) {
+  if (data && !data.failedUrl && sameOrigin(data.view.webContents.getURL(), state.baseUrl)) data.view.webContents.send('tab:command', action, value, restore)
+}
+function setWorkspace(filter: WorkspaceFilter) {
+  state.workspaceFilter = normalizeWorkspaceFilter(filter)
+  sendTab('workspace', state.workspaceFilter)
+  // The persisted preference is shared; update other views without navigating them.
+  for (const item of windows) {
+    if (item.data === data) continue
+    const wc = item.data.view.webContents
+    if (!item.data.failedUrl && !wc.isDestroyed() && sameOrigin(wc.getURL(), state.baseUrl)) wc.send('tab:command', 'workspace', state.workspaceFilter, true)
+    item.update()
+  }
+  update(); scheduleSave()
 }
 function select(id: string) { if (data?.hermes.tabs.some(tab => tab.id === id)) { clearPendingNewTab(data); sendTab('activate', id); update(); data.view.webContents.focus() } }
 function closeTab(id: string) { if (data?.hermes.tabs.some(tab => tab.id === id && tab.closeable)) { clearPendingNewTab(data); sendTab('close', id); update() } }
@@ -220,7 +251,17 @@ function installShortcuts(wc: WebContents) {
       else if (key === '0' && !input.shift) name = 'zoom-reset'
       else if (key === 's' && input.shift) name = 'toggle-sidebar'
       else if (key === ',' && !input.shift) name = 'preferences'
-    } else if (cmd && input.alt && !input.shift && key === 'i') name = 'devtools'
+    } else if (cmd && input.alt && !input.shift && (process.platform !== 'darwin' || !input.control)) {
+      const digit = /^Digit([0-9])$/.exec(code)?.[1] || (/^[0-9]$/.test(key) ? key : '')
+      if (digit === '0') { event.preventDefault(); setWorkspace('all'); return }
+      if (digit) {
+        const profile = profileByShortcut(data?.hermes.profiles ?? [], Number(digit))
+        if (profile) { event.preventDefault(); setWorkspace(profileFilter(profile.id)) }
+        return
+      }
+      if (code === 'KeyP' || key === 'p') { event.preventDefault(); setWorkspace('pinned'); return }
+      if (code === 'KeyI' || key === 'i') name = 'devtools'
+    }
     if (name) { event.preventDefault(); command(name) }
   })
 }
@@ -260,7 +301,7 @@ function pageMenu(wc: WebContents, params: Electron.ContextMenuParams) {
   win.once('ready-to-show', () => { if (!smoke) win.show() })
   void win.loadFile(join(__dirname, 'index.html'))
   createView(url)
-  const instance: MiraWindow = { win, data: data!, prefsOpen: () => prefsOpen, update, layout, applyCSS, command, navigate, select, closeTab, tabMenu, online, retry, togglePrefs, openLink }
+  const instance: MiraWindow = { win, data: data!, prefsOpen: () => prefsOpen, update, layout, applyCSS, command, navigate, select, closeTab, setWorkspace, tabMenu, online, retry, togglePrefs, openLink }
   windows.add(instance)
   if (!lastActive) lastActive = instance
   return instance
@@ -294,6 +335,78 @@ async function runSmoke(instance: MiraWindow, goOnline: () => void, offlineReque
     const page = (script: string) => wc.executeJavaScript(script) as Promise<any>
     const shellPage = (script: string) => shellWC.executeJavaScript(script) as Promise<any>
     const shellTabs = () => shellPage('Array.from(document.querySelectorAll(".tab-title"), el => el.textContent)')
+    assert(!isHermesSnapshot({ tabs: [], title: '', hash: '', profiles: [null], hasPinned: true }), 'Malformed profile was accepted')
+    assert(!isHermesSnapshot({ tabs: [], title: '', hash: '', profiles: [], hasPinned: 'true' }), 'Malformed pinned flag was accepted')
+    await shellPage('void window.mira.onState(state => { window.workspaceState = state; window.workspaceUpdates = (window.workspaceUpdates || 0) + 1 })')
+    const workspaceFixture = `(() => {
+      const fixture = document.createElement('div'); fixture.id = 'workspace-fixture';
+      fixture.innerHTML = '<div data-slot="pinned-section" data-open="false"><button></button></div><div data-slot="agent-section"><div data-slot="agent-group" aria-label="Alpha · Home" aria-current="true"><div data-slot="agent-heading" data-working="true"><button aria-expanded="false"></button></div></div><div data-slot="agent-group"><div data-slot="agent-heading" data-working="false" data-active-agent><span>Beta</span><button aria-expanded="false"></button></div></div></div>';
+      fixture.querySelector('[data-slot="pinned-section"] button').onclick = () => fixture.querySelector('[data-slot="pinned-section"]').setAttribute('data-open', 'true');
+      fixture.querySelectorAll('[data-slot="agent-group"] button').forEach(button => button.onclick = () => button.setAttribute('aria-expanded', 'true'));
+      document.body.append(fixture);
+    })()`
+    await page(workspaceFixture)
+    await waitFor('workspace discovery', () => data.hermes.profiles?.length === 2 && data.hermes.hasPinned === true)
+    await waitFor('workspace styles inserted', () => !!data.stripKey)
+    const workspaceStyleKey = data.stripKey
+    assert(JSON.stringify(data.hermes.profiles) === JSON.stringify([{ id: 'Alpha · Home', label: 'Alpha', gateway: 'Home', working: true, active: true }, { id: 'Beta', label: 'Beta', gateway: '', working: false, active: true }]), 'Profile discovery was incorrect')
+    await waitFor('workspace shell snapshot', async () => (await shellPage('window.workspaceState'))?.profiles?.length === 2)
+    await new Promise(resolve => setTimeout(resolve, 100))
+    const workspaceUpdates = await shellPage('window.workspaceUpdates')
+    await page('document.body.setAttribute("data-unrelated-mutation", "true")')
+    await new Promise(resolve => setTimeout(resolve, 100))
+    assert(await shellPage('window.workspaceUpdates') === workspaceUpdates, 'Unchanged workspace scan sent a duplicate snapshot')
+    await shellPage('window.mira.action("workspace", "profile:Alpha · Home")')
+    await waitFor('profile filtering and expansion', async () => await page(`(() => {
+      const groups = document.querySelectorAll('[data-slot="agent-group"]');
+      return document.documentElement.getAttribute('data-mira-workspace-mode') === 'profile' && groups[0].getAttribute('data-mira-workspace-match') === 'true' && getComputedStyle(groups[0]).display !== 'none' && getComputedStyle(groups[1]).display === 'none' && getComputedStyle(document.querySelector('[data-slot="pinned-section"]')).display === 'none' && groups[0].querySelector('button').getAttribute('aria-expanded') === 'true';
+    })()`))
+    await waitFor('profile shell filter', async () => (await shellPage('window.workspaceState.workspaceFilter')) === 'profile:Alpha · Home')
+    await page('window.missingGroup = document.querySelector(\'[aria-label="Alpha · Home"]\'); window.missingGroup.remove()')
+    await waitFor('missing profile fallback', async () => await page('!document.documentElement.hasAttribute("data-mira-workspace-mode") && getComputedStyle(document.querySelector(\'[data-slot="agent-group"]\')).display !== "none"') && (await shellPage('window.workspaceState.workspaceFilter')) === 'all')
+    await page('document.querySelector(\'[data-slot="agent-section"]\').prepend(window.missingGroup)')
+    await waitFor('profile reappears', async () => await page('document.documentElement.getAttribute("data-mira-workspace-mode") === "profile"') && (await shellPage('window.workspaceState.workspaceFilter')) === 'profile:Alpha · Home')
+    wc.sendInputEvent({ type: 'keyDown', keyCode: 'P', modifiers: ['meta', 'alt'] }); wc.sendInputEvent({ type: 'keyUp', keyCode: 'P', modifiers: ['meta', 'alt'] })
+    await waitFor('pinned shortcut', async () => await page('document.documentElement.getAttribute("data-mira-workspace-mode") === "pinned" && document.querySelector(\'[data-slot="pinned-section"]\').getAttribute("data-open") === "true" && getComputedStyle(document.querySelector(\'[data-slot="agent-section"]\')).display === "none"'))
+    shellWC.sendInputEvent({ type: 'keyDown', keyCode: '2', modifiers: ['meta', 'alt'] }); shellWC.sendInputEvent({ type: 'keyUp', keyCode: '2', modifiers: ['meta', 'alt'] })
+    await waitFor('profile shortcut from shell', async () => (await shellPage('window.workspaceState.workspaceFilter')) === 'profile:Beta' && await page('document.querySelectorAll(\'[data-slot="agent-group"]\')[1].getAttribute("data-mira-workspace-match") === "true"'))
+    wc.sendInputEvent({ type: 'keyDown', keyCode: '0', modifiers: ['meta', 'alt'] }); wc.sendInputEvent({ type: 'keyUp', keyCode: '0', modifiers: ['meta', 'alt'] })
+    await waitFor('all shortcut', async () => await page('!document.documentElement.hasAttribute("data-mira-workspace-mode") && !document.querySelector("[data-mira-workspace-match]")'))
+    await page(`(() => {
+      document.querySelector('[data-nav-spot="cron"]').click();
+      const group = document.querySelector('[aria-label="Alpha · Home"]'); group.querySelector('button').setAttribute('aria-expanded', 'false'); group.remove();
+      document.querySelector('[data-nav-spot="chat"]').addEventListener('click', () => setTimeout(() => document.querySelector('[data-slot="agent-section"]').prepend(group), 100), { once: true });
+    })()`)
+    await shellPage('window.mira.action("workspace", "profile:Alpha · Home")')
+    await waitFor('delayed profile after returning to chat', async () => await page('location.hash === "#/" && document.documentElement.getAttribute("data-mira-workspace-mode") === "profile" && document.querySelector(\'[aria-label="Alpha · Home"] button\')?.getAttribute("aria-expanded") === "true"'))
+    await page(`(() => {
+      document.querySelector('[data-nav-spot="cron"]').click();
+      const pinned = document.querySelector('[data-slot="pinned-section"]'); pinned.setAttribute('data-open', 'false'); pinned.remove();
+      document.querySelector('[data-nav-spot="chat"]').addEventListener('click', () => setTimeout(() => document.querySelector('#workspace-fixture').prepend(pinned), 100), { once: true });
+    })()`)
+    await shellPage('window.mira.action("workspace", "pinned")')
+    await waitFor('delayed pinned after returning to chat', async () => await page('location.hash === "#/" && document.querySelector(\'[data-slot="pinned-section"]\')?.getAttribute("data-open") === "true"'))
+    await shellPage('window.mira.action("workspace", "profile:Alpha · Home")')
+    await waitFor('profile selected before reload', async () => await page('document.documentElement.getAttribute("data-mira-workspace-mode") === "profile"'))
+    assert(data.stripKey === workspaceStyleKey, 'Workspace switching reinserted styles')
+    await page('document.querySelector(\'[data-nav-spot="cron"]\').click()')
+    await waitFor('route before workspace reload', () => data.url.endsWith('#/cron'))
+    wc.reload()
+    await waitFor('workspace reload', () => !wc.isLoading() && data.url.endsWith('#/cron') && data.hermes.singleTitle === 'Robot scene graphs')
+    await page(workspaceFixture)
+    await waitFor('restored workspace after reload', async () => await page('location.hash === "#/cron" && document.documentElement.getAttribute("data-mira-workspace-mode") === "profile" && document.querySelector(\'[aria-label="Alpha · Home"]\').getAttribute("data-mira-workspace-match") === "true"'))
+    await shellPage('window.mira.action("workspace", "pinned")')
+    await waitFor('pinned selected before reload', async () => await page('location.hash === "#/" && document.documentElement.getAttribute("data-mira-workspace-mode") === "pinned"'))
+    await page('document.querySelector(\'[data-nav-spot="cron"]\').click()')
+    await waitFor('route before pinned reload', () => data.url.endsWith('#/cron'))
+    wc.reload()
+    await waitFor('pinned reload', () => !wc.isLoading() && data.url.endsWith('#/cron') && data.hermes.singleTitle === 'Robot scene graphs')
+    await page(workspaceFixture)
+    await waitFor('restored pinned after reload', async () => await page('location.hash === "#/cron" && document.documentElement.getAttribute("data-mira-workspace-mode") === "pinned" && getComputedStyle(document.querySelector(\'[data-slot="agent-section"]\')).display === "none"') && (await shellPage('window.workspaceState.workspaceFilter')) === 'pinned')
+    await shellPage('window.mira.action("workspace", "all")')
+    await waitFor('workspace reset', async () => await page('location.hash === "#/" && !document.documentElement.hasAttribute("data-mira-workspace-mode")'))
+    await page('document.querySelector("#workspace-fixture").remove()')
+    await waitFor('workspace fixture removed', () => data.hermes.profiles?.length === 0 && data.hermes.hasPinned === false)
     const nonce = await page('window.__bootNonce')
     const unchanged = async () => assert(await page('window.__bootNonce') === nonce, 'The Hermes page reloaded unexpectedly')
     assert(wc.session === session.fromPartition('persist:mira'), 'Incorrect session')
@@ -403,6 +516,16 @@ async function runSmoke(instance: MiraWindow, goOnline: () => void, offlineReque
     assert(wc.getURL() === firstUrl, 'Popup replaced the original URL')
     await unchanged()
     await waitFor('second shell', () => !second.win.webContents.isLoading() && second.data.hermes.singleTitle === 'Robot scene graphs')
+    await page(workspaceFixture)
+    await second.data.view.webContents.executeJavaScript(workspaceFixture)
+    await waitFor('workspace discovery in both windows', () => data.hermes.profiles?.length === 2 && second.data.hermes.profiles?.length === 2)
+    await second.win.webContents.executeJavaScript('window.mira.action("workspace", "profile:Beta")')
+    await waitFor('shared workspace without navigation', async () => await page('document.documentElement.getAttribute("data-mira-workspace-mode") === "profile" && document.querySelectorAll(\'[data-slot="agent-group"]\')[1].getAttribute("data-mira-workspace-match") === "true"') && await second.data.view.webContents.executeJavaScript('document.documentElement.getAttribute("data-mira-workspace-mode") === "profile"'))
+    assert(wc.getURL() === firstUrl, 'Changing another window workspace navigated this window')
+    await second.win.webContents.executeJavaScript('window.mira.action("workspace", "all")')
+    await waitFor('shared workspace reset', async () => await page('!document.documentElement.hasAttribute("data-mira-workspace-mode")'))
+    await page('document.querySelector("#workspace-fixture").remove()')
+    await second.data.view.webContents.executeJavaScript('document.querySelector("#workspace-fixture").remove()')
     await second.win.webContents.executeJavaScript('document.querySelector(\'[data-route="/cron"]\').click()')
     await waitFor('second window non-chat route', () => second.data.url.endsWith('#/cron'))
     await second.win.webContents.executeJavaScript('document.querySelector("#new-tab").click()')
@@ -428,7 +551,7 @@ async function runSmoke(instance: MiraWindow, goOnline: () => void, offlineReque
     goOnline(); await page('window.dispatchEvent(new Event("online"))')
     await waitFor('online retry', () => !data?.failedUrl && wc.getURL().includes('/offline/') && !wc.isLoading())
     assert(offlineRequests() >= 2, 'The failed page was not retried')
-    console.log('SMOKE PASS: single/multi chat tabs, row gestures, rail navigation, no-reload operation, independent windows, offline retry')
+    console.log('SMOKE PASS: workspace discovery/filtering/shortcuts/reload, chat tabs, row gestures, rail navigation, independent windows, offline retry')
     clearTimeout(timeout); closeServer(); app.exit(0)
   } catch (error) {
     console.error('SMOKE FAILED:', error)
@@ -465,6 +588,7 @@ app.whenReady().then(async () => {
     else if (action === 'navigate' && payload && typeof payload === 'object') { const value = payload as { route?: unknown }; if (typeof value.route === 'string') owner.navigate(value.route) }
     else if (action === 'select-tab' && typeof payload === 'string') owner.select(payload)
     else if (action === 'close-tab' && typeof payload === 'string') owner.closeTab(payload)
+    else if (action === 'workspace' && typeof payload === 'string') owner.setWorkspace(normalizeWorkspaceFilter(payload))
     else if (action === 'tab-menu' && typeof payload === 'string') owner.tabMenu(payload)
     else if (action === 'hide-inner-nav' && typeof payload === 'boolean') { state.hideInnerNav = payload; for (const item of windows) { item.applyCSS(); item.update() } scheduleSave() }
     else if (action === 'online') owner.online()
@@ -488,9 +612,9 @@ app.whenReady().then(async () => {
     }
     owner.togglePrefs(false); persist(); return null
   })
-  ipcMain.on('tab:hermes-tabs', (event, value: HermesSnapshot) => {
+  ipcMain.on('tab:hermes-tabs', (event, value: unknown) => {
     const owner = fromApp(event.sender)
-    if (!owner || !sameOrigin(event.sender.getURL(), state.baseUrl) || !value || !Array.isArray(value.tabs) || typeof value.title !== 'string' || typeof value.hash !== 'string' || (value.singleTitle !== undefined && typeof value.singleTitle !== 'string')) return
+    if (!owner || !sameOrigin(event.sender.getURL(), state.baseUrl) || !isHermesSnapshot(value)) return
     const pending = owner.data.pendingNewTab
     if (pending) {
       const hasNew = value.tabs.some(tab => !pending.knownIds.has(tab.id))
