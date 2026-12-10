@@ -1,6 +1,7 @@
 import { readFileSync, writeFileSync, renameSync, mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { DEFAULT_BASE_URL, normalizeBaseUrl, routeUrl } from './routes'
+import { normalizeWorkspaceFilter, type WorkspaceFilter } from './workspaces'
 
 export type Theme = 'system' | 'light' | 'dark'
 export interface State {
@@ -9,12 +10,13 @@ export interface State {
   sidebarVisible: boolean
   hideInnerNav: boolean
   theme: Theme
+  workspaceFilter: WorkspaceFilter
   tabs: string[]
   activeIndex: number
   bounds?: { x?: number; y?: number; width: number; height: number }
 }
 export function defaultState(): State {
-  return { stateVersion: 2, baseUrl: DEFAULT_BASE_URL, sidebarVisible: true, hideInnerNav: true, theme: 'system', tabs: [routeUrl(DEFAULT_BASE_URL)], activeIndex: 0 }
+  return { stateVersion: 2, baseUrl: DEFAULT_BASE_URL, sidebarVisible: true, hideInnerNav: true, theme: 'system', workspaceFilter: 'all', tabs: [routeUrl(DEFAULT_BASE_URL)], activeIndex: 0 }
 }
 export function sanitizeState(value: unknown): State {
   const defaults = defaultState()
@@ -39,6 +41,7 @@ export function sanitizeState(value: unknown): State {
     stateVersion: 2, baseUrl, sidebarVisible: typeof input.sidebarVisible === 'boolean' ? input.sidebarVisible : true,
     hideInnerNav: input.stateVersion === 2 && typeof input.hideInnerNav === 'boolean' ? input.hideInnerNav : true,
     theme: input.theme === 'light' || input.theme === 'dark' ? input.theme : 'system',
+    workspaceFilter: normalizeWorkspaceFilter(input.workspaceFilter),
     tabs: tabs.length ? tabs : [routeUrl(baseUrl)], activeIndex, bounds
   }
 }

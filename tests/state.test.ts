@@ -10,7 +10,7 @@ describe('state persistence', () => {
     try {
       const path = join(directory, 'state.json')
       expect(loadState(path)).toEqual(defaultState())
-      const state = { ...defaultState(), theme: 'dark' as const, tabs: ['https://hermes.example.com/#/cron'], bounds: { x: 10, y: 20, width: 1000, height: 700 } }
+      const state = { ...defaultState(), theme: 'dark' as const, workspaceFilter: 'profile:work · This device' as const, tabs: ['https://hermes.example.com/#/cron'], bounds: { x: 10, y: 20, width: 1000, height: 700 } }
       saveState(path, state)
       expect(JSON.parse(readFileSync(path, 'utf8'))).toEqual(state)
       expect(loadState(path)).toEqual(state)
@@ -32,5 +32,14 @@ describe('state persistence', () => {
     expect(sanitizeState({ hideInnerNav: false }).hideInnerNav).toBe(true)
     expect(sanitizeState({ stateVersion: 2, hideInnerNav: false }).hideInnerNav).toBe(false)
     expect(sanitizeState({ stateVersion: 2 }).hideInnerNav).toBe(true)
+  })
+  it('sanitizes persisted workspace filters and defaults older states to all', () => {
+    expect(defaultState().workspaceFilter).toBe('all')
+    expect(sanitizeState({}).workspaceFilter).toBe('all')
+    expect(sanitizeState({ workspaceFilter: ' pinned ' }).workspaceFilter).toBe('pinned')
+    expect(sanitizeState({ workspaceFilter: ' profile:work · This device ' }).workspaceFilter).toBe('profile:work · This device')
+    for (const workspaceFilter of ['', 'profile:', 'profile:   ', 'unknown', 123, null, `profile:${'x'.repeat(193)}`]) {
+      expect(sanitizeState({ workspaceFilter }).workspaceFilter).toBe('all')
+    }
   })
 })
