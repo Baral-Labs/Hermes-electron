@@ -1,16 +1,28 @@
 // Stateful stand-in for Hermes's React-owned navigation, session rows and tabs.
 export const smokeFixture = `<!doctype html>
+<meta charset="utf-8">
 <title>Hermes</title>
 <style>[data-zone-tabstrip], [data-slot="portal-session-tab"] { height: 36px; border: 1px solid; } [data-window-drag-handle] { height: 38px }</style>
 <div data-slot="global-nav" class="portal-rail portal-global-nav">
   <button data-nav-spot="chat">Chats</button><button data-nav-spot="profiles">Agents</button><button data-nav-spot="capabilities" aria-label="Connections">Connections</button><button aria-label="Hermes Market">Hermes Market</button><button data-nav-spot="artifacts">Library</button><button data-nav-spot="cron">Routines</button>
 </div>
 <aside><div data-session-key="42"><a href="#/chat/42" data-slot="row-button">m365 proxy<span> conversation</span></a><button aria-label="Actions">⋯</button></div><div data-session-key="99"><a href="#/chat/99" data-slot="row-button">Another chat</a></div></aside>
+<div id="workspace-fixture">
+  <div data-slot="pinned-section" data-open="false"><button>Pinned</button></div>
+  <div data-slot="agent-section">
+    <div data-slot="agent-group" aria-label="personal · This device" aria-current="true"><div data-slot="agent-heading" data-working="true"><button aria-expanded="false">personal</button></div></div>
+    <div data-slot="agent-group"><div data-slot="agent-heading" data-working="false" data-active-agent><button aria-expanded="false">work · This device</button></div></div>
+  </div>
+</div>
 <div data-zone-tabstrip id="tool-strip"><div role="tablist"><div data-slot="pane-tab" data-tree-tab="tool:1" role="tab">Tool</div></div></div>
 <div data-window-drag-handle id="header"></div>
 <div id="conversation">Conversation controls</div>
 <script>
 window.__bootNonce = Math.random(); window.notificationHookReady = window.__miraNotifications; window.navClicks = []; window.gestures = [];
+const workspaceFixture = document.querySelector('#workspace-fixture');
+workspaceFixture.querySelector('[data-slot="pinned-section"] button').onclick = () => workspaceFixture.querySelector('[data-slot="pinned-section"]').setAttribute('data-open', 'true');
+workspaceFixture.querySelectorAll('[data-slot="agent-group"] button').forEach(button => button.onclick = () => button.setAttribute('aria-expanded', 'true'));
+window.fixtureWorkspace = () => document.body.append(workspaceFixture);
 let tabs = [{id:'workspace', title:'Robot scene graphs', pinned:true}];
 let active = 'workspace', next = 0, onChat = true;
 const header = document.querySelector('#header');

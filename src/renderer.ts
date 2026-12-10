@@ -11,6 +11,8 @@ const icons: Record<string, string> = {
   '/artifacts': '<path d="M4 5h16v14H4zM4 9h16M8 5v14"/>',
   '/cron': '<circle cx="12" cy="12" r="8"/><path d="M12 7v5l3 2M8 3h8"/>',
   '/settings': '<path d="M4 7h16M4 17h16"/><circle cx="9" cy="7" r="2"/><circle cx="15" cy="17" r="2"/>',
+  pin: '<path d="M12 17v5M5 17h14v-2l-3.5-3.5V6l1-1V3h-9v2l1 1v5.5L5 15v2Z"/>',
+  grid: '<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/>',
   gear: '<circle cx="12" cy="12" r="3"/><path d="M19 12a7 7 0 0 0-.1-1l1.5-1.2-1.5-2.6-1.8.6a7 7 0 0 0-1.7-1L15 5h-3l-.5 1.8a7 7 0 0 0-1.7 1L8 7.2 6.5 9.8 8 11a7 7 0 0 0 0 2l-1.5 1.2L8 16.8l1.8-.6a7 7 0 0 0 1.7 1L12 19h3l.4-1.8a7 7 0 0 0 1.7-1l1.8.6 1.5-2.6-1.5-1.2a7 7 0 0 0 .1-1Z"/>'
 }
 const svg = (name: string) => `<svg viewBox="0 0 24 24" aria-hidden="true">${icons[name]}</svg>`
@@ -18,6 +20,7 @@ const byId = <T extends HTMLElement>(id: string) => document.getElementById(id) 
 const action = (name: string, value?: unknown) => window.mira.action(name, value)
 let last: ShellSnapshot | undefined
 let prefsWereOpen = false
+let workspaceContents = ''
 
 for (const name of ['back', 'forward', 'reload'] as const) { byId(name).innerHTML = svg(name); byId(name).onclick = () => action(name) }
 byId('new-tab').innerHTML = svg('plus')
@@ -48,6 +51,65 @@ byId('titlebar').addEventListener('dblclick', event => {
   if (!(event.target as Element).closest('button, .tab')) action('new-tab')
 })
 
+function profileTint(label: string): number {
+  let hash = 0
+  for (const char of label.toLowerCase()) hash = (Math.imul(hash, 31) + char.codePointAt(0)!) >>> 0
+  return hash % 8
+}
+
+function renderWorkspaces(state: ShellSnapshot) {
+  const rail = byId('workspace-rail')
+  const profiles = state.profiles ?? [], hasPinned = !!state.hasPinned, filter = state.workspaceFilter ?? 'all'
+  const visible = profiles.length > 0 || hasPinned
+  const showPinned = hasPinned || filter === 'pinned'
+  rail.hidden = !visible
+  byId('workspace-divider').hidden = !visible
+  const contents = JSON.stringify([profiles.map(({ id, label, working }) => [id, label, working]), showPinned, visible])
+  if (contents !== workspaceContents) {
+    workspaceContents = contents
+    rail.replaceChildren()
+    const makeButton = (workspace: string, label: string, title: string) => {
+      const button = document.createElement('button')
+      button.type = 'button'
+      button.className = 'workspace-button'
+      button.dataset.workspace = workspace
+      button.title = title
+      button.setAttribute('aria-label', label)
+      button.onclick = () => action('workspace', workspace)
+      rail.append(button)
+      return button
+    }
+    if (showPinned) {
+      const button = makeButton('pinned', 'Pinned chats', 'Pinned chats (⌘⌥P)')
+      button.classList.add('workspace-pinned')
+      button.innerHTML = svg('pin')
+    }
+    profiles.forEach((profile, index) => {
+      const button = makeButton(`profile:${profile.id}`, `${profile.label}${profile.working ? ', working' : ''}`, `${profile.label}${index < 9 ? ` (⌘⌥${index + 1})` : ''}`)
+      button.classList.add('workspace-profile', `workspace-tint-${profileTint(profile.label)}`)
+      const initials = document.createElement('span')
+      initials.textContent = profile.label.trim().split(/\s+/u).filter(Boolean).slice(0, 2).map(word => Array.from(word)[0].toUpperCase()).join('') || '?'
+      button.append(initials)
+      if (profile.working) {
+        const status = document.createElement('span')
+        status.className = 'workspace-status'
+        status.setAttribute('aria-label', 'Working')
+        button.append(status)
+      }
+    })
+    if (visible) {
+      const button = makeButton('all', 'All profiles', 'All profiles (⌘⌥0)')
+      button.classList.add('workspace-all')
+      button.innerHTML = svg('grid')
+    }
+  }
+  rail.querySelectorAll<HTMLButtonElement>('[data-workspace]').forEach(button => {
+    const selected = button.dataset.workspace === filter
+    button.classList.toggle('active', selected)
+    button.setAttribute('aria-pressed', String(selected))
+  })
+}
+
 function render(state: ShellSnapshot) {
   const wasOpen = prefsWereOpen
   prefsWereOpen = state.prefsOpen
@@ -56,6 +118,7 @@ function render(state: ShellSnapshot) {
   document.body.classList.toggle('non-mac', state.platform !== 'darwin')
   document.body.classList.toggle('no-sidebar', !state.sidebarVisible)
   byId('rail').hidden = !state.sidebarVisible
+  renderWorkspaces(state)
   byId('preferences-panel').hidden = !state.prefsOpen
   if (state.prefsOpen && !wasOpen) {
     byId<HTMLInputElement>('base-url').value = state.baseUrl

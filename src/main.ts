@@ -338,47 +338,101 @@ async function runSmoke(instance: MiraWindow, goOnline: () => void, offlineReque
     assert(!isHermesSnapshot({ tabs: [], title: '', hash: '', profiles: [null], hasPinned: true }), 'Malformed profile was accepted')
     assert(!isHermesSnapshot({ tabs: [], title: '', hash: '', profiles: [], hasPinned: 'true' }), 'Malformed pinned flag was accepted')
     await shellPage('void window.mira.onState(state => { window.workspaceState = state; window.workspaceUpdates = (window.workspaceUpdates || 0) + 1 })')
-    const workspaceFixture = `(() => {
-      const fixture = document.createElement('div'); fixture.id = 'workspace-fixture';
-      fixture.innerHTML = '<div data-slot="pinned-section" data-open="false"><button></button></div><div data-slot="agent-section"><div data-slot="agent-group" aria-label="Alpha · Home" aria-current="true"><div data-slot="agent-heading" data-working="true"><button aria-expanded="false"></button></div></div><div data-slot="agent-group"><div data-slot="agent-heading" data-working="false" data-active-agent><span>Beta</span><button aria-expanded="false"></button></div></div></div>';
-      fixture.querySelector('[data-slot="pinned-section"] button').onclick = () => fixture.querySelector('[data-slot="pinned-section"]').setAttribute('data-open', 'true');
-      fixture.querySelectorAll('[data-slot="agent-group"] button').forEach(button => button.onclick = () => button.setAttribute('aria-expanded', 'true'));
-      document.body.append(fixture);
-    })()`
-    await page(workspaceFixture)
+    instance.update()
+    const workspaceFixture = 'window.fixtureWorkspace()'
     await waitFor('workspace discovery', () => data.hermes.profiles?.length === 2 && data.hermes.hasPinned === true)
     await waitFor('workspace styles inserted', () => !!data.stripKey)
     const workspaceStyleKey = data.stripKey
-    assert(JSON.stringify(data.hermes.profiles) === JSON.stringify([{ id: 'Alpha · Home', label: 'Alpha', gateway: 'Home', working: true, active: true }, { id: 'Beta', label: 'Beta', gateway: '', working: false, active: true }]), 'Profile discovery was incorrect')
+    assert(JSON.stringify(data.hermes.profiles) === JSON.stringify([{ id: 'personal · This device', label: 'personal', gateway: 'This device', working: true, active: true }, { id: 'work · This device', label: 'work', gateway: 'This device', working: false, active: true }]), 'Profile discovery was incorrect')
     await waitFor('workspace shell snapshot', async () => (await shellPage('window.workspaceState'))?.profiles?.length === 2)
+    await waitFor('workspace rail rendered', async () => await shellPage(`(() => {
+      const rail = document.querySelector('#workspace-rail');
+      const buttons = Array.from(rail.querySelectorAll('button'));
+      return !rail.hidden && !document.querySelector('#workspace-divider').hidden &&
+        JSON.stringify(buttons.map(b => b.dataset.workspace)) === JSON.stringify(['pinned', 'profile:personal · This device', 'profile:work · This device', 'all']) &&
+        buttons[0].title === 'Pinned chats (⌘⌥P)' && buttons[1].title === 'personal (⌘⌥1)' && buttons[2].title === 'work (⌘⌥2)' && buttons[3].title === 'All profiles (⌘⌥0)' &&
+        buttons[1].textContent === 'P' && buttons[2].textContent === 'W' && !!buttons[1].querySelector('.workspace-status') && !buttons[2].querySelector('.workspace-status') &&
+        buttons[3].classList.contains('active') && buttons[3].getAttribute('aria-pressed') === 'true';
+    })()`))
+    const workspaceNonce = await page('window.__bootNonce')
+    const clickWorkspace = (value: string) => shellPage(`Array.from(document.querySelectorAll('#workspace-rail button')).find(button => button.dataset.workspace === ${JSON.stringify(value)}).click()`)
+    const selectedWorkspace = (value: string) => shellPage(`(() => {
+      const buttons = Array.from(document.querySelectorAll('#workspace-rail button'));
+      return window.workspaceState.workspaceFilter === ${JSON.stringify(value)} && buttons.filter(b => b.classList.contains('active') && b.getAttribute('aria-pressed') === 'true').length === 1 && buttons.find(b => b.dataset.workspace === ${JSON.stringify(value)})?.classList.contains('active') && buttons.filter(b => b.dataset.workspace !== ${JSON.stringify(value)}).every(b => b.getAttribute('aria-pressed') === 'false');
+    })()`)
+    await shellPage('document.querySelector(\'[data-workspace="pinned"]\').focus()')
+    await clickWorkspace('pinned')
+    await waitFor('pinned rail button', async () => await selectedWorkspace('pinned') && await page(`(() => {
+      const pinned = document.querySelector('[data-slot="pinned-section"]');
+      return document.documentElement.dataset.miraWorkspaceMode === 'pinned' && pinned.dataset.open === 'true' && getComputedStyle(pinned).display !== 'none' && getComputedStyle(document.querySelector('[data-slot="agent-section"]')).display === 'none' && Array.from(document.querySelectorAll('[data-slot="agent-group"]')).every(el => getComputedStyle(el).display === 'none');
+    })()`))
+    assert(await shellPage('document.activeElement?.dataset.workspace === "pinned"'), 'Workspace selection lost keyboard focus')
+    for (const [index, id] of [[1, 'work · This device'], [0, 'personal · This device']] as const) {
+      const filter = `profile:${id}`
+      await clickWorkspace(filter)
+      await waitFor(`${id} rail button`, async () => await selectedWorkspace(filter) && await page(`(() => {
+        const groups = document.querySelectorAll('[data-slot="agent-group"]');
+        return document.documentElement.dataset.miraWorkspaceMode === 'profile' && groups[${index}].dataset.miraWorkspaceMatch === 'true' && getComputedStyle(groups[${index}]).display !== 'none' && groups[${index}].querySelector('button').getAttribute('aria-expanded') === 'true' && getComputedStyle(groups[${1 - index}]).display === 'none' && getComputedStyle(document.querySelector('[data-slot="pinned-section"]')).display === 'none';
+      })()`))
+    }
+    await clickWorkspace('all')
+    await waitFor('all rail button', async () => await selectedWorkspace('all') && await page(`!document.documentElement.hasAttribute('data-mira-workspace-mode') && !document.querySelector('[data-mira-workspace-match]') && getComputedStyle(document.querySelector('[data-slot="pinned-section"]')).display !== 'none' && Array.from(document.querySelectorAll('[data-slot="agent-group"]')).every(el => getComputedStyle(el).display !== 'none')`))
+    assert(await page('window.__bootNonce') === workspaceNonce, 'Workspace rail selection reloaded the page')
+    assert(await shellPage(`(() => {
+      const selected = document.querySelector('[data-workspace="all"]'), indicator = getComputedStyle(selected, '::before');
+      return indicator.width === '3px' && indicator.backgroundColor === getComputedStyle(document.querySelector('.rail-button.active'), '::before').backgroundColor;
+    })()`), 'Workspace indicator is missing or does not use the accent color')
+    assert(await shellPage(`(() => {
+      const root = document.documentElement, dark = root.classList.contains('dark'), sample = document.createElement('button');
+      sample.className = 'workspace-button workspace-profile'; document.body.append(sample);
+      const luminance = color => { const [r, g, b] = color.match(/\\d+/g).slice(0, 3).map(n => { const v = Number(n) / 255; return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4 }); return 0.2126 * r + 0.7152 * g + 0.0722 * b };
+      let valid = true;
+      for (const theme of [false, true]) { root.classList.toggle('dark', theme); for (let i = 0; i < 8; i++) { sample.className = 'workspace-button workspace-profile workspace-tint-' + i; const style = getComputedStyle(sample), a = luminance(style.color), b = luminance(style.backgroundColor); valid = valid && (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05) >= 4.5; } }
+      root.classList.toggle('dark', dark); sample.remove(); return valid;
+    })()`), 'Workspace profile tints lack contrast in light or dark mode')
+    await page('window.savedAgentSection = document.querySelector(\'[data-slot="agent-section"]\'); window.savedAgentSection.remove()')
+    await waitFor('pinned-only rail', async () => await shellPage(`JSON.stringify(Array.from(document.querySelectorAll('#workspace-rail button'), b => b.dataset.workspace)) === JSON.stringify(['pinned', 'all'])`))
+    await page('document.querySelector("#workspace-fixture").append(window.savedAgentSection)')
+    await waitFor('profiles restored to rail', () => data.hermes.profiles?.length === 2)
+    await page('window.savedPinnedSection = document.querySelector(\'[data-slot="pinned-section"]\'); window.savedPinnedSection.remove()')
+    await waitFor('profiles-only rail', async () => await shellPage(`JSON.stringify(Array.from(document.querySelectorAll('#workspace-rail button'), b => b.dataset.workspace)) === JSON.stringify(['profile:personal · This device', 'profile:work · This device', 'all'])`))
+    await page('document.querySelector("#workspace-fixture").prepend(window.savedPinnedSection)')
+    await waitFor('pinned restored to rail', async () => await shellPage('!!document.querySelector(\'[data-workspace="pinned"]\')'))
+    await page(`(() => { const section = document.querySelector('[data-slot="agent-section"]'); for (let i = 0; i < 16; i++) { const group = document.createElement('div'); group.dataset.slot = 'agent-group'; group.setAttribute('aria-label', 'extra ' + i); section.append(group); } })()`)
+    const originalSize = win.getSize()
+    win.setSize(760, 500)
+    await waitFor('scrollable workspace rail', async () => await shellPage(`(() => { const rail = document.querySelector('#workspace-rail'), bottom = document.querySelector('.rail-bottom'), outer = document.querySelector('#rail'); return rail.querySelectorAll('button').length === 20 && rail.scrollHeight > rail.clientHeight && bottom.getBoundingClientRect().bottom <= outer.getBoundingClientRect().bottom && rail.querySelector('[data-workspace="profile:extra 6"]').title === 'extra 6 (⌘⌥9)' && rail.querySelector('[data-workspace="profile:extra 7"]').title === 'extra 7' })()`))
+    win.setSize(originalSize[0], originalSize[1])
+    await page('document.querySelectorAll(\'[aria-label^="extra "]\').forEach(el => el.remove())')
+    await waitFor('original profiles restored', () => data.hermes.profiles?.length === 2)
     await new Promise(resolve => setTimeout(resolve, 100))
     const workspaceUpdates = await shellPage('window.workspaceUpdates')
     await page('document.body.setAttribute("data-unrelated-mutation", "true")')
     await new Promise(resolve => setTimeout(resolve, 100))
     assert(await shellPage('window.workspaceUpdates') === workspaceUpdates, 'Unchanged workspace scan sent a duplicate snapshot')
-    await shellPage('window.mira.action("workspace", "profile:Alpha · Home")')
+    await shellPage('window.mira.action("workspace", "profile:personal · This device")')
     await waitFor('profile filtering and expansion', async () => await page(`(() => {
       const groups = document.querySelectorAll('[data-slot="agent-group"]');
       return document.documentElement.getAttribute('data-mira-workspace-mode') === 'profile' && groups[0].getAttribute('data-mira-workspace-match') === 'true' && getComputedStyle(groups[0]).display !== 'none' && getComputedStyle(groups[1]).display === 'none' && getComputedStyle(document.querySelector('[data-slot="pinned-section"]')).display === 'none' && groups[0].querySelector('button').getAttribute('aria-expanded') === 'true';
     })()`))
-    await waitFor('profile shell filter', async () => (await shellPage('window.workspaceState.workspaceFilter')) === 'profile:Alpha · Home')
-    await page('window.missingGroup = document.querySelector(\'[aria-label="Alpha · Home"]\'); window.missingGroup.remove()')
+    await waitFor('profile shell filter', async () => (await shellPage('window.workspaceState.workspaceFilter')) === 'profile:personal · This device')
+    await page('window.missingGroup = document.querySelector(\'[aria-label="personal · This device"]\'); window.missingGroup.remove()')
     await waitFor('missing profile fallback', async () => await page('!document.documentElement.hasAttribute("data-mira-workspace-mode") && getComputedStyle(document.querySelector(\'[data-slot="agent-group"]\')).display !== "none"') && (await shellPage('window.workspaceState.workspaceFilter')) === 'all')
     await page('document.querySelector(\'[data-slot="agent-section"]\').prepend(window.missingGroup)')
-    await waitFor('profile reappears', async () => await page('document.documentElement.getAttribute("data-mira-workspace-mode") === "profile"') && (await shellPage('window.workspaceState.workspaceFilter')) === 'profile:Alpha · Home')
+    await waitFor('profile reappears', async () => await page('document.documentElement.getAttribute("data-mira-workspace-mode") === "profile"') && (await shellPage('window.workspaceState.workspaceFilter')) === 'profile:personal · This device')
     wc.sendInputEvent({ type: 'keyDown', keyCode: 'P', modifiers: ['meta', 'alt'] }); wc.sendInputEvent({ type: 'keyUp', keyCode: 'P', modifiers: ['meta', 'alt'] })
     await waitFor('pinned shortcut', async () => await page('document.documentElement.getAttribute("data-mira-workspace-mode") === "pinned" && document.querySelector(\'[data-slot="pinned-section"]\').getAttribute("data-open") === "true" && getComputedStyle(document.querySelector(\'[data-slot="agent-section"]\')).display === "none"'))
     shellWC.sendInputEvent({ type: 'keyDown', keyCode: '2', modifiers: ['meta', 'alt'] }); shellWC.sendInputEvent({ type: 'keyUp', keyCode: '2', modifiers: ['meta', 'alt'] })
-    await waitFor('profile shortcut from shell', async () => (await shellPage('window.workspaceState.workspaceFilter')) === 'profile:Beta' && await page('document.querySelectorAll(\'[data-slot="agent-group"]\')[1].getAttribute("data-mira-workspace-match") === "true"'))
+    await waitFor('profile shortcut from shell', async () => (await shellPage('window.workspaceState.workspaceFilter')) === 'profile:work · This device' && await page('document.querySelectorAll(\'[data-slot="agent-group"]\')[1].getAttribute("data-mira-workspace-match") === "true"'))
     wc.sendInputEvent({ type: 'keyDown', keyCode: '0', modifiers: ['meta', 'alt'] }); wc.sendInputEvent({ type: 'keyUp', keyCode: '0', modifiers: ['meta', 'alt'] })
     await waitFor('all shortcut', async () => await page('!document.documentElement.hasAttribute("data-mira-workspace-mode") && !document.querySelector("[data-mira-workspace-match]")'))
     await page(`(() => {
       document.querySelector('[data-nav-spot="cron"]').click();
-      const group = document.querySelector('[aria-label="Alpha · Home"]'); group.querySelector('button').setAttribute('aria-expanded', 'false'); group.remove();
+      const group = document.querySelector('[aria-label="personal · This device"]'); group.querySelector('button').setAttribute('aria-expanded', 'false'); group.remove();
       document.querySelector('[data-nav-spot="chat"]').addEventListener('click', () => setTimeout(() => document.querySelector('[data-slot="agent-section"]').prepend(group), 100), { once: true });
     })()`)
-    await shellPage('window.mira.action("workspace", "profile:Alpha · Home")')
-    await waitFor('delayed profile after returning to chat', async () => await page('location.hash === "#/" && document.documentElement.getAttribute("data-mira-workspace-mode") === "profile" && document.querySelector(\'[aria-label="Alpha · Home"] button\')?.getAttribute("aria-expanded") === "true"'))
+    await shellPage('window.mira.action("workspace", "profile:personal · This device")')
+    await waitFor('delayed profile after returning to chat', async () => await page('location.hash === "#/" && document.documentElement.getAttribute("data-mira-workspace-mode") === "profile" && document.querySelector(\'[aria-label="personal · This device"] button\')?.getAttribute("aria-expanded") === "true"'))
     await page(`(() => {
       document.querySelector('[data-nav-spot="cron"]').click();
       const pinned = document.querySelector('[data-slot="pinned-section"]'); pinned.setAttribute('data-open', 'false'); pinned.remove();
@@ -386,7 +440,7 @@ async function runSmoke(instance: MiraWindow, goOnline: () => void, offlineReque
     })()`)
     await shellPage('window.mira.action("workspace", "pinned")')
     await waitFor('delayed pinned after returning to chat', async () => await page('location.hash === "#/" && document.querySelector(\'[data-slot="pinned-section"]\')?.getAttribute("data-open") === "true"'))
-    await shellPage('window.mira.action("workspace", "profile:Alpha · Home")')
+    await shellPage('window.mira.action("workspace", "profile:personal · This device")')
     await waitFor('profile selected before reload', async () => await page('document.documentElement.getAttribute("data-mira-workspace-mode") === "profile"'))
     assert(data.stripKey === workspaceStyleKey, 'Workspace switching reinserted styles')
     await page('document.querySelector(\'[data-nav-spot="cron"]\').click()')
@@ -394,7 +448,7 @@ async function runSmoke(instance: MiraWindow, goOnline: () => void, offlineReque
     wc.reload()
     await waitFor('workspace reload', () => !wc.isLoading() && data.url.endsWith('#/cron') && data.hermes.singleTitle === 'Robot scene graphs')
     await page(workspaceFixture)
-    await waitFor('restored workspace after reload', async () => await page('location.hash === "#/cron" && document.documentElement.getAttribute("data-mira-workspace-mode") === "profile" && document.querySelector(\'[aria-label="Alpha · Home"]\').getAttribute("data-mira-workspace-match") === "true"'))
+    await waitFor('restored workspace after reload', async () => await page('location.hash === "#/cron" && document.documentElement.getAttribute("data-mira-workspace-mode") === "profile" && document.querySelector(\'[aria-label="personal · This device"]\').getAttribute("data-mira-workspace-match") === "true"'))
     await shellPage('window.mira.action("workspace", "pinned")')
     await waitFor('pinned selected before reload', async () => await page('location.hash === "#/" && document.documentElement.getAttribute("data-mira-workspace-mode") === "pinned"'))
     await page('document.querySelector(\'[data-nav-spot="cron"]\').click()')
@@ -407,6 +461,7 @@ async function runSmoke(instance: MiraWindow, goOnline: () => void, offlineReque
     await waitFor('workspace reset', async () => await page('location.hash === "#/" && !document.documentElement.hasAttribute("data-mira-workspace-mode")'))
     await page('document.querySelector("#workspace-fixture").remove()')
     await waitFor('workspace fixture removed', () => data.hermes.profiles?.length === 0 && data.hermes.hasPinned === false)
+    await waitFor('empty workspace rail hidden', async () => await shellPage('document.querySelector("#workspace-rail").hidden && document.querySelector("#workspace-divider").hidden'))
     const nonce = await page('window.__bootNonce')
     const unchanged = async () => assert(await page('window.__bootNonce') === nonce, 'The Hermes page reloaded unexpectedly')
     assert(wc.session === session.fromPartition('persist:mira'), 'Incorrect session')
@@ -519,7 +574,7 @@ async function runSmoke(instance: MiraWindow, goOnline: () => void, offlineReque
     await page(workspaceFixture)
     await second.data.view.webContents.executeJavaScript(workspaceFixture)
     await waitFor('workspace discovery in both windows', () => data.hermes.profiles?.length === 2 && second.data.hermes.profiles?.length === 2)
-    await second.win.webContents.executeJavaScript('window.mira.action("workspace", "profile:Beta")')
+    await second.win.webContents.executeJavaScript('window.mira.action("workspace", "profile:work · This device")')
     await waitFor('shared workspace without navigation', async () => await page('document.documentElement.getAttribute("data-mira-workspace-mode") === "profile" && document.querySelectorAll(\'[data-slot="agent-group"]\')[1].getAttribute("data-mira-workspace-match") === "true"') && await second.data.view.webContents.executeJavaScript('document.documentElement.getAttribute("data-mira-workspace-mode") === "profile"'))
     assert(wc.getURL() === firstUrl, 'Changing another window workspace navigated this window')
     await second.win.webContents.executeJavaScript('window.mira.action("workspace", "all")')
@@ -551,7 +606,7 @@ async function runSmoke(instance: MiraWindow, goOnline: () => void, offlineReque
     goOnline(); await page('window.dispatchEvent(new Event("online"))')
     await waitFor('online retry', () => !data?.failedUrl && wc.getURL().includes('/offline/') && !wc.isLoading())
     assert(offlineRequests() >= 2, 'The failed page was not retried')
-    console.log('SMOKE PASS: workspace discovery/filtering/shortcuts/reload, chat tabs, row gestures, rail navigation, independent windows, offline retry')
+    console.log('SMOKE PASS: workspace rail/discovery/filtering/shortcuts/reload, chat tabs, row gestures, rail navigation, independent windows, offline retry')
     clearTimeout(timeout); closeServer(); app.exit(0)
   } catch (error) {
     console.error('SMOKE FAILED:', error)
