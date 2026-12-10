@@ -115,22 +115,41 @@ function selectWorkspace(value: unknown) {
     if (chat) chat.click(); else location.hash = '#/'
   }
   if (filter === 'all') return
-  const deadline = Date.now() + (returning ? 300 : 0)
+  const deadline = Date.now() + 300
+  let switchedChat = false
+  const activateRow = (row: HTMLElement) => {
+    const rowButton = row.matches('[data-slot="row-button"]') ? row : row.querySelector<HTMLElement>('[data-slot="row-button"]')
+    ;(rowButton || row).dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, button: 0 }))
+  }
   const expand = () => {
     if (command !== workspaceCommand) return
     const section = filter === 'pinned' ? document.querySelector('[data-slot="pinned-section"]') : matchingAgentGroup(filter)
     if (section && isOnChatRoute()) {
       if (filter === 'pinned') {
         if (section.getAttribute('data-open') === 'false') section.querySelector<HTMLButtonElement>('button')?.click()
+        switchedChat = true
       } else {
         const button = section.querySelector<HTMLButtonElement>('[data-slot="agent-heading"] button[aria-expanded="false"], button[aria-expanded="false"]')
         button?.click()
+        if (!switchedChat) {
+          if (section.getAttribute('aria-current') === 'true' || section.querySelector('[aria-current="page"]')) {
+            switchedChat = true
+          } else {
+            const firstRow = section.querySelector<HTMLElement>('[data-session-key]')
+            if (firstRow) {
+              activateRow(firstRow)
+              switchedChat = true
+            } else if (Date.now() >= deadline) {
+              section.querySelector<HTMLButtonElement>('button.portal-agent-new')?.click()
+              switchedChat = true
+            }
+          }
+        }
       }
       applyWorkspace(filter)
     }
-    // Hermes may replace the sidebar after the navigation event; follow the new
-    // section briefly as well as waiting for it to appear in the first place.
-    if (returning && Date.now() < deadline) setTimeout(expand, 20)
+    // Wait briefly for Hermes to mount expanded rows (or finish route transition).
+    if ((returning || !switchedChat) && Date.now() < deadline) setTimeout(expand, 20)
   }
   expand()
 }
