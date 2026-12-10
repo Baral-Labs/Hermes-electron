@@ -20,7 +20,13 @@ let state: State
 let statePath: string
 let saveTimer: NodeJS.Timeout | undefined
 let quitting = false
-interface AppView { view: WebContentsView; url: string; loading: boolean; failedUrl?: string; retryOnOnline: boolean; navKey?: string; stripKey?: string; cssGeneration: number; hermes: HermesSnapshot }
+interface PendingNewTab { knownIds: Set<string>; prevActiveId?: string; timer: NodeJS.Timeout }
+interface AppView { view: WebContentsView; url: string; loading: boolean; failedUrl?: string; retryOnOnline: boolean; navKey?: string; stripKey?: string; cssGeneration: number; hermes: HermesSnapshot; pendingNewTab?: PendingNewTab }
+function clearPendingNewTab(target?: AppView) {
+  if (!target?.pendingNewTab) return
+  clearTimeout(target.pendingNewTab.timer)
+  target.pendingNewTab = undefined
+}
 interface MiraWindow {
   win: BrowserWindow; data: AppView; prefsOpen: () => boolean
   update: () => void; layout: () => void; applyCSS: () => void; command: (name: string) => void
@@ -62,8 +68,12 @@ function snapshot(): ShellSnapshot {
   const mirrored = data?.hermes.tabs ?? []
   const title = data?.hermes.title.trim() || ''
   const fallback = data?.failedUrl ? 'Offline' : (data?.hermes.singleTitle || (title && !/^(hermes|mira)$/i.test(title) ? title : matchRoute(url).label))
+  const baseTabs = mirrored.length ? mirrored.map(tab => ({ ...common, ...tab })) : [{ ...common, id: '__page__', title: fallback, active: true, closeable: false, pinned: false }]
+  const tabs = data?.pendingNewTab
+    ? [...baseTabs.map(tab => ({ ...tab, active: false })), { ...common, id: '__pending_new__', title: 'New chat…', loading: true, active: true, closeable: false, pinned: false }]
+    : baseTabs
   return {
-    tabs: mirrored.length ? mirrored.map(tab => ({ ...common, ...tab })) : [{ ...common, id: '__page__', title: fallback, active: true, closeable: false, pinned: false }],
+    tabs,
     sidebarVisible: state.sidebarVisible, prefsOpen, hideInnerNav: state.hideInnerNav,
     theme: state.theme, dark: nativeTheme.shouldUseDarkColors, baseUrl: state.baseUrl, platform: process.platform
   }
@@ -119,7 +129,7 @@ function createView(url: string) {
   wc.setWindowOpenHandler(({ url: target }) => { if (sameOrigin(target, state.baseUrl)) createMiraWindow(target, win); else openExternal(target); return { action: 'deny' } })
   wc.on('did-start-loading', () => { current.loading = true; update() })
   wc.on('did-stop-loading', () => { current.loading = false; update() })
-  wc.on('did-start-navigation', (_event, _url, isInPlace, isMainFrame) => { if (isMainFrame && !isInPlace) { current.hermes = emptyHermes(); update() } })
+  wc.on('did-start-navigation', (_event, _url, isInPlace, isMainFrame) => { if (isMainFrame && !isInPlace) { clearPendingNewTab(current); current.hermes = emptyHermes(); update() } })
   wc.on('page-title-updated', (event, title) => { event.preventDefault(); current.hermes.title = title; update() })
   const navigated = (target: string) => {
     if (/^https?:/i.test(target)) { current.url = target; current.failedUrl = undefined; current.retryOnOnline = false; scheduleSave() }
@@ -129,7 +139,7 @@ function createView(url: string) {
   wc.on('did-navigate-in-page', (_event, target, isMainFrame) => { if (isMainFrame) navigated(target) })
   wc.on('did-fail-load', (_event, code, description, validatedURL, isMainFrame) => {
     if (!isMainFrame || code === -3 || !/^https?:/i.test(validatedURL) || wc.isDestroyed()) return
-    current.url = validatedURL; current.failedUrl = validatedURL; current.retryOnOnline = true; current.hermes = emptyHermes(); current.loading = false
+    clearPendingNewTab(current); current.url = validatedURL; current.failedUrl = validatedURL; current.retryOnOnline = true; current.hermes = emptyHermes(); current.loading = false
     scheduleSave(); update()
     void wc.loadFile(join(__dirname, 'error.html'), { query: { message: `${description} (${code})`, url: validatedURL } }).catch(console.error)
   })
@@ -139,13 +149,27 @@ function createView(url: string) {
   installShortcuts(wc)
   safeLoad(wc, url); layout()
 }
+function startPendingNewTab() {
+  if (!data || data.failedUrl || !sameOrigin(data.view.webContents.getURL(), state.baseUrl)) return
+  const current = data
+  const knownIds = current.pendingNewTab?.knownIds ?? new Set(current.hermes.tabs.map(tab => tab.id))
+  const prevActiveId = current.pendingNewTab ? current.pendingNewTab.prevActiveId : current.hermes.tabs.find(tab => tab.active)?.id
+  clearPendingNewTab(current)
+  current.pendingNewTab = {
+    knownIds,
+    prevActiveId,
+    timer: setTimeout(() => { if (data === current && current.pendingNewTab) { clearPendingNewTab(current); update() } }, 5000)
+  }
+  update()
+}
 function sendTab(action: string, value?: string) {
   if (data && !data.failedUrl && sameOrigin(data.view.webContents.getURL(), state.baseUrl)) data.view.webContents.send('tab:command', action, value)
 }
-function select(id: string) { if (data?.hermes.tabs.some(tab => tab.id === id)) { sendTab('activate', id); data.view.webContents.focus() } }
-function closeTab(id: string) { if (data?.hermes.tabs.some(tab => tab.id === id && tab.closeable)) sendTab('close', id) }
+function select(id: string) { if (data?.hermes.tabs.some(tab => tab.id === id)) { clearPendingNewTab(data); sendTab('activate', id); update(); data.view.webContents.focus() } }
+function closeTab(id: string) { if (data?.hermes.tabs.some(tab => tab.id === id && tab.closeable)) { clearPendingNewTab(data); sendTab('close', id); update() } }
 function navigate(route: string) {
   if (!data || !ROUTES.some(item => item.path === route)) return
+  clearPendingNewTab(data)
   if (!data.failedUrl && sameOrigin(data.view.webContents.getURL(), state.baseUrl)) sendTab('navigate', route)
   else { data.failedUrl = undefined; data.retryOnOnline = false; safeLoad(data.view.webContents, routeUrl(state.baseUrl, route)) }
 }
@@ -164,7 +188,7 @@ function historyAction(name: 'back' | 'forward' | 'reload' | 'hard-reload') {
 function command(name: string) {
   const wc = data?.view.webContents, tabs = data?.hermes.tabs ?? []
   switch (name) {
-    case 'new-tab': sendTab('new'); win?.show(); break
+    case 'new-tab': startPendingNewTab(); sendTab('new'); win?.show(); break
     case 'close-tab': { const active = tabs.find(tab => tab.active); if (active) closeTab(active.id); break }
     case 'previous-tab': case 'next-tab': { const tab = adjacentTab(tabs, name === 'previous-tab' ? -1 : 1); if (tab) select(tab.id); break }
     case 'back': case 'forward': case 'reload': case 'hard-reload': historyAction(name); break
@@ -228,6 +252,7 @@ function pageMenu(wc: WebContents, params: Electron.ContextMenuParams) {
   win.on('focus', () => { lastActive = instance; scheduleSave() })
   win.on('close', () => { if (!quitting && lastActive === instance) persist(instance) })
   win.on('closed', () => {
+    clearPendingNewTab(instance.data)
     windows.delete(instance)
     if (lastActive === instance) lastActive = [...windows].at(-1)
     if (!instance.data.view.webContents.isDestroyed()) instance.data.view.webContents.close()
@@ -354,7 +379,10 @@ async function runSmoke(instance: MiraWindow, goOnline: () => void, offlineReque
     await waitFor('Cmd+K passthrough', () => cmdKAllowed)
     await shellPage('document.querySelector(\'[data-route="/cron"]\').click()')
     await waitFor('non-chat hides tab strip', async () => data.url.endsWith('#/cron') && data.hermes.tabs.length === 0 && await page('!document.querySelector("#chat-strip") && !document.querySelector("[data-slot=portal-session-tab]")'))
-    command('new-tab'); await waitFor('new tab after returning to chat', () => data.hermes.tabs.length === 5 && data.hermes.tabs[4].active)
+    command('new-tab')
+    await waitFor('optimistic pending tab', async () => await shellPage('!!document.querySelector(\'[data-tab-id="__pending_new__"].active .spinner\')'))
+    await waitFor('new tab after returning to chat', () => data.hermes.tabs.length === 5 && data.hermes.tabs[4].active && !data.pendingNewTab)
+    assert(await shellPage('!document.querySelector(\'[data-tab-id="__pending_new__"]\')'), 'Pending new tab did not clear after real tab arrived')
     assert(await page('window.navClicks.at(-1) === "chat" && location.hash === "#/"'), 'New tab did not return to chat')
     await page('window.navClicksBeforeShortcut = window.navClicks.length; document.querySelector("#chat-strip button[aria-label]")?.remove()')
     await shellPage('document.querySelector("#new-tab").click()')
@@ -463,6 +491,13 @@ app.whenReady().then(async () => {
   ipcMain.on('tab:hermes-tabs', (event, value: HermesSnapshot) => {
     const owner = fromApp(event.sender)
     if (!owner || !sameOrigin(event.sender.getURL(), state.baseUrl) || !value || !Array.isArray(value.tabs) || typeof value.title !== 'string' || typeof value.hash !== 'string' || (value.singleTitle !== undefined && typeof value.singleTitle !== 'string')) return
+    const pending = owner.data.pendingNewTab
+    if (pending) {
+      const hasNew = value.tabs.some(tab => !pending.knownIds.has(tab.id))
+      const activeId = value.tabs.find(tab => tab.active)?.id
+      const switched = !!activeId && activeId !== pending.prevActiveId
+      if (hasNew || switched) clearPendingNewTab(owner.data)
+    }
     owner.data.hermes = value; owner.update()
   })
   ipcMain.on('tab:open-link', (event, url: unknown) => { if (typeof url === 'string') fromApp(event.sender)?.openLink(url) })
