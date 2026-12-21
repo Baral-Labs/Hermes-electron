@@ -9,7 +9,7 @@ import { smokeFixture } from './smoke-fixture'
 import { normalizeWorkspaceFilter, profileByShortcut, profileFilter, resolveWorkspaceFilter, type WorkspaceFilter } from './workspaces'
 
 const BAR = 38, RAIL = 52, PANEL = 320
-const NAV_CSS = '[data-slot="global-nav"], .portal-global-nav { display: none !important; }'
+const NAV_CSS = '[data-slot="global-nav"], .portal-global-nav { width: 0 !important; min-width: 0 !important; max-width: 0 !important; padding: 0 !important; margin: 0 !important; border: 0 !important; overflow: hidden !important; opacity: 0 !important; pointer-events: none !important; flex: 0 0 0 !important; }'
 const STRIP_CSS = `
   button:is([data-slot="portal-chats-toggle"], [data-slot="portal-simple-chats-toggle"]),
   :is(header, [data-window-drag-handle]) button:is([aria-label="Hide chats"], [aria-label="Show chats"]):not([data-nav-spot]) { display: none !important; }
@@ -230,6 +230,7 @@ function command(name: string) {
   const wc = data?.view.webContents, tabs = data?.hermes.tabs ?? []
   switch (name) {
     case 'toggle-chats': sendTab('toggle-chats'); break
+    case 'notifications': sendTab('notifications'); break
     case 'new-tab': startPendingNewTab(); sendTab('new'); win?.show(); break
     case 'close-tab': { const active = tabs.find(tab => tab.active); if (active) closeTab(active.id); break }
     case 'previous-tab': case 'next-tab': { const tab = adjacentTab(tabs, name === 'previous-tab' ? -1 : 1); if (tab) select(tab.id); break }
@@ -498,7 +499,7 @@ async function runSmoke(instance: MiraWindow, goOnline: () => void, offlineReque
     const unchanged = async () => assert(await page('window.__bootNonce') === nonce, 'The Hermes page reloaded unexpectedly')
     assert(wc.session === session.fromPartition('persist:mira'), 'Incorrect session')
     assert(await page('window.notificationHookReady === true'), 'Notification hook was not installed before page scripts')
-    await waitFor('default hidden nav', async () => await page('getComputedStyle(document.querySelector("[data-slot=global-nav]")).display') === 'none')
+    await waitFor('default hidden nav', async () => await page('document.querySelector("[data-slot=global-nav]").getBoundingClientRect().width === 0'))
     await waitFor('single chat title', async () => JSON.stringify(await shellTabs()) === JSON.stringify(['Robot scene graphs']))
     await waitFor('single chat collapsed', async () => await page('document.querySelector("[data-slot=portal-session-tab]").getBoundingClientRect().height === 0 && document.querySelector("#header").getBoundingClientRect().height === 0 && document.querySelector("#tool-strip").getBoundingClientRect().height > 0'))
     await page('document.querySelector(".portal-session-tab-title").textContent = "Hermes"')
@@ -533,9 +534,9 @@ async function runSmoke(instance: MiraWindow, goOnline: () => void, offlineReque
     await shellPage('document.querySelector("#preferences").click()')
     await waitFor('preferences', () => instance.prefsOpen())
     await shellPage('document.querySelector("#hide-inner-nav").click()')
-    await waitFor('visible nav toggle', async () => await page('getComputedStyle(document.querySelector("[data-slot=global-nav]")).display') !== 'none')
+    await waitFor('visible nav toggle', async () => await page('document.querySelector("[data-slot=global-nav]").getBoundingClientRect().width > 0'))
     await shellPage('document.querySelector("#hide-inner-nav").click()')
-    await waitFor('hidden nav toggle', async () => await page('getComputedStyle(document.querySelector("[data-slot=global-nav]")).display') === 'none')
+    await waitFor('hidden nav toggle', async () => await page('document.querySelector("[data-slot=global-nav]").getBoundingClientRect().width === 0'))
     await shellPage('document.querySelector("#close-preferences").click()')
     await shellPage('document.querySelector("#new-tab").click()')
     await waitFor('single plus creates two tabs', () => data.hermes.tabs.length === 2 && data.hermes.tabs[1].active)
@@ -663,12 +664,7 @@ async function runSmoke(instance: MiraWindow, goOnline: () => void, offlineReque
     assert(await page('window.__bootNonce') === kanbanNonce, 'Kanban navigation reloaded the page')
     // Navigate back to chat for notification assertions — click rail [data-route="/"] (exercises isOnChatRoute + navigate('/'))
     await shellPage('document.querySelector(\'[data-route="/"]\').click()')
-    await waitFor('back to chat after kanban', async () => {
-      if (await page('location.hash === "#/"')) return true
-      // fallback: tab-preload may have called showChats() — verify navigate('/') works from kanban
-      await page('location.hash = "#/"')
-      return true
-    })
+    await waitFor('back to chat after kanban', async () => data.url.endsWith('#/') && await page('location.hash === "#/"') && await shellPage('document.querySelector(\'[data-route="/"]\').classList.contains("active")'))
     // Notifications: unread count flows from fixture into shell snapshot and badge
     await waitFor('notification count in snapshot', () => data.hermes.notificationCount === 3)
     await waitFor('notifications badge rendered', async () => await shellPage('document.querySelector("#notifications-btn .notif-badge")?.textContent === "3"'))
@@ -716,8 +712,7 @@ app.whenReady().then(async () => {
     else if (action === 'tab-menu' && typeof payload === 'string') owner.tabMenu(payload)
     else if (action === 'hide-inner-nav' && typeof payload === 'boolean') { state.hideInnerNav = payload; for (const item of windows) { item.applyCSS(); item.update() } scheduleSave() }
     else if (action === 'online') owner.online()
-    else if (action === 'notifications') owner.data.view.webContents.send('tab:command', 'notifications')
-    else if (['new-tab', 'toggle-chats', 'back', 'forward', 'reload', 'preferences'].includes(action)) owner.command(action)
+    else if (['new-tab', 'toggle-chats', 'notifications', 'back', 'forward', 'reload', 'preferences'].includes(action)) owner.command(action)
   })
   ipcMain.handle('shell:preferences', (event, value: unknown) => {
     const owner = fromShell(event.sender)

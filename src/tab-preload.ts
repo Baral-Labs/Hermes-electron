@@ -141,7 +141,7 @@ window.addEventListener('DOMContentLoaded', () => {
 })
 window.addEventListener('hashchange', scheduleScan)
 
-const nonChatPrefixes = ['/profiles', '/agents', '/connections', '/capabilities', '/artifacts', '/cron', '/settings', '/command-center', '/session-import', '/messaging', '/webhooks', '/inbox', '/starmap', '/design-system']
+const nonChatPrefixes = ['/kanban', '/profiles', '/agents', '/connections', '/capabilities', '/artifacts', '/cron', '/settings', '/command-center', '/session-import', '/messaging', '/webhooks', '/inbox', '/starmap', '/design-system']
 function isOnChatRoute(): boolean {
   const raw = (location.hash || '#/').replace(/^#/, '').split('?')[0] || '/'
   return !nonChatPrefixes.some(prefix => raw === prefix || raw.startsWith(`${prefix}/`))
