@@ -2,6 +2,7 @@ import { ROUTES, matchRoute } from './routes'
 import type { ShellSnapshot } from './types'
 
 const icons: Record<string, string> = {
+  'toggle-chats': '<rect x="2" y="4" width="20" height="16" rx="3"/><path d="M9 4v16"/><path stroke-width="1.4" d="M5 8h1M5 11h1M5 14h1"/>',
   brand: '<path d="M3 16 6.5 6l5.5 6 5.5-6L21 16"/><path d="M6.5 6 12 18l5.5-12"/>',
   back: '<path d="m14 5-7 7 7 7"/>', forward: '<path d="m10 5 7 7-7 7"/>', reload: '<path d="M20 7v5h-5"/><path d="M19 12a7 7 0 1 1-2-5l3 5"/>', plus: '<path d="M12 5v14M5 12h14"/>',
   '/': '<path d="M4 5h16v11H9l-5 3V5Z"/><path d="M8 9h8M8 12h6"/>',
@@ -22,7 +23,7 @@ let last: ShellSnapshot | undefined
 let prefsWereOpen = false
 let workspaceContents = ''
 
-for (const name of ['back', 'forward', 'reload'] as const) { byId(name).innerHTML = svg(name); byId(name).onclick = () => action(name) }
+for (const name of ['toggle-chats', 'back', 'forward', 'reload'] as const) { byId(name).innerHTML = svg(name); byId(name).onclick = () => action(name) }
 byId('new-tab').innerHTML = svg('plus')
 byId('new-tab').onclick = () => action('new-tab')
 byId('brand').innerHTML = svg('brand')
@@ -111,6 +112,12 @@ function renderWorkspaces(state: ShellSnapshot) {
 }
 
 function render(state: ShellSnapshot) {
+  const toggle = byId('toggle-chats')
+  const label = state.chatsOpen === undefined ? 'Toggle Chats Sidebar' : state.chatsOpen ? 'Hide chats' : 'Show chats'
+  toggle.title = `${label} (⌘\\)`
+  toggle.setAttribute('aria-label', label)
+  if (state.chatsOpen === undefined) toggle.removeAttribute('aria-expanded')
+  else toggle.setAttribute('aria-expanded', String(state.chatsOpen))
   const wasOpen = prefsWereOpen
   prefsWereOpen = state.prefsOpen
   last = state

@@ -2,6 +2,19 @@ import { contextBridge, ipcRenderer, webFrame } from 'electron'
 import type { HermesSnapshot } from './tabs'
 import { parseAgentGroupLabel, profileIdFromFilter, normalizeWorkspaceFilter, type HermesProfile, type WorkspaceFilter } from './workspaces'
 
+// Hermes reads these atoms at module initialization. Simple omits even the
+// status-bar toggle; absence of the mode key selects Advanced. Seed once.
+if (location.protocol === 'https:' || location.protocol === 'http:') {
+  try {
+    const bar = 'hermes.desktop.portalStatusBar.v1'
+    const mode = 'hermes.desktop.interfaceMode.v1'
+    if (localStorage.getItem(bar) === null) {
+      localStorage.setItem(bar, 'true')
+      if (localStorage.getItem(mode) === 'simple') localStorage.removeItem(mode)
+    }
+  } catch { /* Storage may be disabled. */ }
+}
+
 contextBridge.exposeInMainWorld('miraTab', {
   notificationClick: () => ipcRenderer.send('tab:notification-click'),
   online: () => ipcRenderer.send('tab:online'),
@@ -37,7 +50,27 @@ function tabElement(strip: HTMLElement | undefined, id: string): HTMLElement | n
 let lastSnapshot = ''
 let scheduled = false
 let currentWorkspace: WorkspaceFilter = 'all'
-let workspaceCommand = 0
+let pendingWorkspaceUntil = 0
+function chatsButton() {
+  // Prefer the header: the active global-nav destination can have the same label.
+  return document.querySelector<HTMLButtonElement>('button:is([data-slot="portal-chats-toggle"], [data-slot="portal-simple-chats-toggle"])') ??
+    document.querySelector<HTMLButtonElement>('button:is([aria-label="Hide chats"], [aria-label="Show chats"], [aria-label="Show sidebar"], [aria-label="Hide sidebar"]):not([data-nav-spot], [data-slot="global-nav"] *)')
+}
+function chatsOpen(button = chatsButton()): boolean | undefined {
+  if (!button) return undefined
+  return button.hasAttribute('aria-expanded') ? button.getAttribute('aria-expanded') === 'true' : button.ariaLabel?.startsWith('Hide')
+}
+function toggleChats() {
+  const button = chatsButton()
+  if (button) return button.click()
+  // Hermes view.toggleSidebar defaults to Mod+B.
+  const mac = navigator.platform.toLowerCase().includes('mac')
+  document.dispatchEvent(new KeyboardEvent('keydown', { key: 'b', code: 'KeyB', metaKey: mac, ctrlKey: !mac, bubbles: true, cancelable: true }))
+}
+function showChats() {
+  const button = chatsButton()
+  if (chatsOpen(button) === false) button?.click()
+}
 const agentGroupSelector = '[data-slot="agent-group"]'
 function agentGroupLabel(group: Element): string {
   return group.getAttribute('aria-label')?.trim() || group.querySelector('[data-slot="agent-heading"]')?.textContent?.trim() || ''
@@ -63,6 +96,7 @@ function applyWorkspace(filter: WorkspaceFilter) {
 function scan() {
   scheduled = false
   applyWorkspace(currentWorkspace)
+  if (pendingWorkspaceUntil) activateWorkspace()
   const profiles: HermesProfile[] = Array.from(document.querySelectorAll(agentGroupSelector)).flatMap(group => {
     const ariaLabel = agentGroupLabel(group)
     if (!ariaLabel) return []
@@ -82,7 +116,7 @@ function scan() {
       active: el.getAttribute('data-active') === 'true' || el.getAttribute('aria-selected') === 'true',
       closeable: el.hasAttribute('data-closeable'), pinned: el.hasAttribute('data-pinned-tab')
     })).filter(tab => tab.id) : [],
-    title: document.title, singleTitle, hash: location.hash,
+    title: document.title, singleTitle, hash: location.hash, chatsOpen: chatsOpen(),
     profiles, hasPinned: !!document.querySelector('[data-slot="pinned-section"]')
   }
   const serialized = JSON.stringify(snapshot)
@@ -107,52 +141,46 @@ function isOnChatRoute(): boolean {
 }
 function selectWorkspace(value: unknown) {
   const filter = normalizeWorkspaceFilter(value)
-  const command = ++workspaceCommand
   applyWorkspace(filter)
-  const returning = !isOnChatRoute()
-  if (returning) {
+  if (!isOnChatRoute()) {
     const chat = document.querySelector<HTMLElement>('[data-slot="global-nav"] [data-nav-spot="chat"]')
     if (chat) chat.click(); else location.hash = '#/'
-  }
+  } else showChats()
   if (filter === 'all') return
-  const deadline = Date.now() + 300
-  let switchedChat = false
-  const activateRow = (row: HTMLElement) => {
-    const rowButton = row.matches('[data-slot="row-button"]') ? row : row.querySelector<HTMLElement>('[data-slot="row-button"]')
-    ;(rowButton || row).dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, button: 0 }))
-  }
-  const expand = () => {
-    if (command !== workspaceCommand) return
-    const section = filter === 'pinned' ? document.querySelector('[data-slot="pinned-section"]') : matchingAgentGroup(filter)
-    if (section && isOnChatRoute()) {
-      if (filter === 'pinned') {
-        if (section.getAttribute('data-open') === 'false') section.querySelector<HTMLButtonElement>('button')?.click()
-        switchedChat = true
-      } else {
-        const button = section.querySelector<HTMLButtonElement>('[data-slot="agent-heading"] button[aria-expanded="false"], button[aria-expanded="false"]')
-        button?.click()
-        if (!switchedChat) {
-          if (section.getAttribute('aria-current') === 'true' || section.querySelector('[aria-current="page"]')) {
-            switchedChat = true
-          } else {
-            const firstRow = section.querySelector<HTMLElement>('[data-session-key]')
-            if (firstRow) {
-              activateRow(firstRow)
-              switchedChat = true
-            } else if (Date.now() >= deadline) {
-              section.querySelector<HTMLButtonElement>('button.portal-agent-new')?.click()
-              switchedChat = true
-            }
-          }
-        }
-      }
-      applyWorkspace(filter)
-    }
-    // Wait briefly for Hermes to mount expanded rows (or finish route transition).
-    if ((returning || !switchedChat) && Date.now() < deadline) setTimeout(expand, 20)
-  }
-  expand()
+  pendingWorkspaceUntil = Date.now() + 5000
+  activateWorkspace()
 }
+// Retry on DOM changes during hydration. A timeout only cancels the request:
+// collapsed, filtered and virtualized lists may all have no mounted rows.
+// Even “No chats yet” only checks secondary-connection hydration in Hermes.
+// Leave creation to the explicit + button when no row can be confirmed.
+function activateWorkspace() {
+  if (Date.now() >= pendingWorkspaceUntil) { pendingWorkspaceUntil = 0; return }
+  if (!isOnChatRoute()) return
+  if (currentWorkspace === 'pinned') {
+    const pinned = document.querySelector('[data-slot="pinned-section"]')
+    if (!pinned) return
+    pendingWorkspaceUntil = 0
+    if (pinned.getAttribute('data-open') === 'false') pinned.querySelector<HTMLButtonElement>('button')?.click()
+    return
+  }
+  const group = matchingAgentGroup(currentWorkspace)
+  if (!group) return
+  const disclosure = group.querySelector<HTMLButtonElement>('[data-slot="agent-heading"] button.portal-agent-collapse[aria-expanded="false"]')
+  if (disclosure) { disclosure.click(); return }
+  if (group.getAttribute('aria-current') === 'true' || group.querySelector('[aria-current="page"]')) {
+    pendingWorkspaceUntil = 0
+    return
+  }
+  const row = group.querySelector<HTMLElement>('[data-session-key]')
+  if (!row) return
+  pendingWorkspaceUntil = 0
+  const target = row.querySelector<HTMLElement>('[data-slot="row-button"]') ?? row
+  target.click()
+}
+window.addEventListener('click', event => {
+  if ((event.target as Element | null)?.closest?.('[data-session-key], .portal-agent-new')) pendingWorkspaceUntil = 0
+}, true)
 function dispatchNewTabShortcut() {
   const isMac = navigator.platform.toLowerCase().includes('mac')
   window.dispatchEvent(new KeyboardEvent('keydown', {
@@ -195,8 +223,9 @@ function openNewTab() {
 
 ipcRenderer.on('tab:command', (_event, action: string, value?: string, restore?: boolean) => {
   const strip = primaryStrip()
+  pendingWorkspaceUntil = 0
   if (action === 'workspace') {
-    if (restore) { workspaceCommand++; applyWorkspace(normalizeWorkspaceFilter(value)) }
+    if (restore) applyWorkspace(normalizeWorkspaceFilter(value))
     else selectWorkspace(value)
   } else if (action === 'activate' && value) {
     tabElement(strip, value)?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
@@ -208,7 +237,10 @@ ipcRenderer.on('tab:command', (_event, action: string, value?: string, restore?:
     else el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Delete', bubbles: true, cancelable: true }))
   } else if (action === 'new') {
     openNewTab()
+  } else if (action === 'toggle-chats') {
+    toggleChats()
   } else if (action === 'navigate' && value) {
+    if (value === '/' && isOnChatRoute()) return showChats()
     const spots: Record<string, string> = { '/': 'chat', '/profiles': 'profiles', '/connections': 'capabilities', '/artifacts': 'artifacts', '/cron': 'cron' }
     const spot = spots[value]
     const nav = document.querySelector('[data-slot="global-nav"]')

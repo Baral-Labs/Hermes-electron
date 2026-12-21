@@ -11,6 +11,8 @@ import { normalizeWorkspaceFilter, profileByShortcut, profileFilter, resolveWork
 const BAR = 38, RAIL = 52, PANEL = 320
 const NAV_CSS = '[data-slot="global-nav"], .portal-global-nav { display: none !important; }'
 const STRIP_CSS = `
+  button:is([data-slot="portal-chats-toggle"], [data-slot="portal-simple-chats-toggle"]),
+  :is(header, [data-window-drag-handle]) button:is([aria-label="Hide chats"], [aria-label="Show chats"]):not([data-nav-spot]) { display: none !important; }
   [data-mira-mirrored-strip="true"] { height: 0 !important; min-height: 0 !important; max-height: 0 !important; overflow: hidden !important; opacity: 0 !important; pointer-events: none !important; margin: 0 !important; padding: 0 !important; border: 0 !important; flex: 0 0 0 !important; }
   :not(html):not(body):has(> [data-mira-mirrored-strip="true"]:only-child) { height: 0 !important; min-height: 0 !important; max-height: 0 !important; border: 0 !important; padding: 0 !important; margin: 0 !important; overflow: hidden !important; flex: 0 0 0 !important; }
 `
@@ -54,6 +56,7 @@ const emptyHermes = (): HermesSnapshot => ({ tabs: [], title: '', hash: '', prof
 function isHermesSnapshot(value: unknown): value is HermesSnapshot {
   if (!value || typeof value !== 'object') return false
   const input = value as Record<string, unknown>
+  if (input.chatsOpen !== undefined && typeof input.chatsOpen !== 'boolean') return false
   if (!Array.isArray(input.tabs) || typeof input.title !== 'string' || typeof input.hash !== 'string' || (input.singleTitle !== undefined && typeof input.singleTitle !== 'string') || !Array.isArray(input.profiles) || typeof input.hasPinned !== 'boolean') return false
   return input.tabs.every(tab => tab && typeof tab === 'object' && typeof tab.id === 'string' && typeof tab.title === 'string' && typeof tab.active === 'boolean' && typeof tab.closeable === 'boolean' && typeof tab.pinned === 'boolean') &&
     input.profiles.every(profile => profile && typeof profile === 'object' && typeof profile.id === 'string' && typeof profile.label === 'string' && typeof profile.gateway === 'string' && typeof profile.working === 'boolean' && typeof profile.active === 'boolean')
@@ -97,7 +100,7 @@ function snapshot(): ShellSnapshot {
   return {
     tabs,
     profiles, hasPinned, workspaceFilter: resolveWorkspaceFilter(state.workspaceFilter, profiles, hasPinned),
-    sidebarVisible: state.sidebarVisible, prefsOpen, hideInnerNav: state.hideInnerNav,
+    sidebarVisible: state.sidebarVisible, chatsOpen: data?.hermes.chatsOpen, prefsOpen, hideInnerNav: state.hideInnerNav,
     theme: state.theme, dark: nativeTheme.shouldUseDarkColors, baseUrl: state.baseUrl, platform: process.platform
   }
 }
@@ -224,6 +227,7 @@ function historyAction(name: 'back' | 'forward' | 'reload' | 'hard-reload') {
 function command(name: string) {
   const wc = data?.view.webContents, tabs = data?.hermes.tabs ?? []
   switch (name) {
+    case 'toggle-chats': sendTab('toggle-chats'); break
     case 'new-tab': startPendingNewTab(); sendTab('new'); win?.show(); break
     case 'close-tab': { const active = tabs.find(tab => tab.active); if (active) closeTab(active.id); break }
     case 'previous-tab': case 'next-tab': { const tab = adjacentTab(tabs, name === 'previous-tab' ? -1 : 1); if (tab) select(tab.id); break }
@@ -255,6 +259,7 @@ function installShortcuts(wc: WebContents) {
       else if (key === '-' && !input.shift) name = 'zoom-out'
       else if (key === '0' && !input.shift) name = 'zoom-reset'
       else if (key === 's' && input.shift) name = 'toggle-sidebar'
+      else if (key === '\\' && !input.shift) name = 'toggle-chats'
       else if (key === ',' && !input.shift) name = 'preferences'
     } else if (cmd && input.alt && !input.shift && (process.platform !== 'darwin' || !input.control)) {
       const digit = /^Digit([0-9])$/.exec(code)?.[1] || (/^[0-9]$/.test(key) ? key : '')
@@ -317,7 +322,7 @@ function installMenu() {
     { label: app.name, submenu: [{ role: 'about' }, { type: 'separator' }, item('Preferences…', 'CommandOrControl+,', 'preferences'), { type: 'separator' }, { role: 'services' }, { type: 'separator' }, { role: 'hide' }, { role: 'hideOthers' }, { role: 'unhide' }, { type: 'separator' }, { role: 'quit' }] },
     { label: 'File', submenu: [{ id: 'new-window', label: 'New Window', accelerator: 'CommandOrControl+N', click: () => createMiraWindow(routeUrl(state.baseUrl), focused()?.win) }, item('New Chat Tab', 'CommandOrControl+T', 'new-tab'), item('Close Tab', 'CommandOrControl+W', 'close-tab')] },
     { label: 'Edit', submenu: [{ role: 'undo' }, { role: 'redo' }, { type: 'separator' }, { role: 'cut' }, { role: 'copy' }, { role: 'paste' }, { role: 'pasteAndMatchStyle' }, { role: 'selectAll' }] },
-    { label: 'View', submenu: [item('Reload', 'CommandOrControl+R', 'reload'), item('Hard Reload', 'CommandOrControl+Shift+R', 'hard-reload'), { type: 'separator' }, item('Zoom In', 'CommandOrControl+=', 'zoom-in'), item('Zoom Out', 'CommandOrControl+-', 'zoom-out'), item('Actual Size', 'CommandOrControl+0', 'zoom-reset'), { type: 'separator' }, item('Toggle Sidebar', 'CommandOrControl+Shift+S', 'toggle-sidebar'), item('Toggle Developer Tools', 'CommandOrControl+Alt+I', 'devtools'), { role: 'togglefullscreen' }] },
+    { label: 'View', submenu: [item('Reload', 'CommandOrControl+R', 'reload'), item('Hard Reload', 'CommandOrControl+Shift+R', 'hard-reload'), { type: 'separator' }, item('Zoom In', 'CommandOrControl+=', 'zoom-in'), item('Zoom Out', 'CommandOrControl+-', 'zoom-out'), item('Actual Size', 'CommandOrControl+0', 'zoom-reset'), { type: 'separator' }, item('Toggle Chats Sidebar', 'CommandOrControl+\\', 'toggle-chats'), item('Toggle Sidebar', 'CommandOrControl+Shift+S', 'toggle-sidebar'), item('Toggle Developer Tools', 'CommandOrControl+Alt+I', 'devtools'), { role: 'togglefullscreen' }] },
     { label: 'History', submenu: [item('Back', 'CommandOrControl+[', 'back'), item('Forward', 'CommandOrControl+]', 'forward')] },
     { label: 'Window', submenu: [item('Previous Tab', 'CommandOrControl+Shift+[', 'previous-tab'), item('Next Tab', 'CommandOrControl+Shift+]', 'next-tab'), item('Previous Tab (Control)', 'Control+Shift+Tab', 'previous-tab'), item('Next Tab (Control)', 'Control+Tab', 'next-tab'), { type: 'separator' }, ...Array.from({ length: 9 }, (_, i) => item(i === 8 ? 'Select Last Tab' : `Select Tab ${i + 1}`, `CommandOrControl+${i + 1}`, `tab-${i + 1}`)), { type: 'separator' }, { role: 'minimize' }, { role: 'zoom' }, { role: 'front' }] }
   ]
@@ -360,6 +365,8 @@ async function runSmoke(instance: MiraWindow, goOnline: () => void, offlineReque
         buttons[3].classList.contains('active') && buttons[3].getAttribute('aria-pressed') === 'true';
     })()`))
     const workspaceNonce = await page('window.__bootNonce')
+    assert(await page('!!document.querySelector("footer span").offsetHeight'), 'Missing default status bar')
+    await page('document.querySelector("footer button").click()')
     const clickWorkspace = (value: string) => shellPage(`Array.from(document.querySelectorAll('#workspace-rail button')).find(button => button.dataset.workspace === ${JSON.stringify(value)}).click()`)
     const selectedWorkspace = (value: string) => shellPage(`(() => {
       const buttons = Array.from(document.querySelectorAll('#workspace-rail button'));
@@ -452,6 +459,8 @@ async function runSmoke(instance: MiraWindow, goOnline: () => void, offlineReque
     await waitFor('route before workspace reload', () => data.url.endsWith('#/cron'))
     wc.reload()
     await waitFor('workspace reload', () => !wc.isLoading() && data.url.endsWith('#/cron') && data.hermes.singleTitle === 'Robot scene graphs')
+    assert(await page('document.querySelector("footer span").hidden && !document.querySelector("footer").hidden'), 'Status bar collapse did not persist')
+    await page(`localStorage.removeItem('hermes.desktop.portalStatusBar.v1'); localStorage.setItem('hermes.desktop.interfaceMode.v1', 'simple')`)
     await page(workspaceFixture)
     await waitFor('restored workspace after reload', async () => await page('location.hash === "#/cron" && document.documentElement.getAttribute("data-mira-workspace-mode") === "profile" && document.querySelector(\'[aria-label="personal · This device"]\').getAttribute("data-mira-workspace-match") === "true"'))
     await shellPage('window.mira.action("workspace", "pinned")')
@@ -460,10 +469,26 @@ async function runSmoke(instance: MiraWindow, goOnline: () => void, offlineReque
     await waitFor('route before pinned reload', () => data.url.endsWith('#/cron'))
     wc.reload()
     await waitFor('pinned reload', () => !wc.isLoading() && data.url.endsWith('#/cron') && data.hermes.singleTitle === 'Robot scene graphs')
+    assert(await page('!!document.querySelector("footer span").offsetHeight'), 'Simple mode still suppresses the default status bar')
     await page(workspaceFixture)
     await waitFor('restored pinned after reload', async () => await page('location.hash === "#/cron" && document.documentElement.getAttribute("data-mira-workspace-mode") === "pinned" && getComputedStyle(document.querySelector(\'[data-slot="agent-section"]\')).display === "none"') && (await shellPage('window.workspaceState.workspaceFilter')) === 'pinned')
     await shellPage('window.mira.action("workspace", "all")')
     await waitFor('workspace reset', async () => await page('location.hash === "#/" && !document.documentElement.hasAttribute("data-mira-workspace-mode")'))
+    await page(`(() => {
+      const group = document.querySelectorAll('[data-slot="agent-group"]')[1];
+      const add = document.createElement('button'); add.className = 'portal-agent-new';
+      add.setAttribute('aria-expanded', 'false');
+      add.onclick = () => window.createdChat = true;
+      group.firstElementChild.prepend(add);
+      group.querySelector('.portal-agent-collapse').addEventListener('click', () => setTimeout(() => {
+        const row = document.createElement('div'); row.dataset.sessionKey = 'late';
+        row.onclick = () => window.selectedLateChat = true; group.append(row);
+      }, 450), { once: true });
+    })()`)
+    await clickWorkspace('profile:work · This device')
+    await waitFor('hydrated profile row', () => page('window.selectedLateChat'))
+    assert(!await page('window.createdChat'), 'Profile created a chat during hydration')
+    await clickWorkspace('all')
     await page('document.querySelector("#workspace-fixture").remove()')
     await waitFor('workspace fixture removed', () => data.hermes.profiles?.length === 0 && data.hermes.hasPinned === false)
     await waitFor('empty workspace rail hidden', async () => await shellPage('document.querySelector("#workspace-rail").hidden && document.querySelector("#workspace-divider").hidden'))
@@ -480,6 +505,24 @@ async function runSmoke(instance: MiraWindow, goOnline: () => void, offlineReque
     await waitFor('restored single chat title', async () => (await shellTabs())[0] === 'Robot scene graphs')
     await page('document.querySelector(\'[data-session-key="42"] [data-slot="row-button"]\').click()')
     await waitFor('single row replaces single chat', async () => data.hermes.tabs.length === 0 && (await shellTabs())[0] === 'm365 proxy')
+    assert(await page(`!chats.offsetWidth && document.querySelector('[aria-label="Show right sidebar"]').offsetWidth > 0`), 'Duplicate chats control or missing right sidebar control')
+    await page('window.beforeChats = window.navClicks.length')
+    const clickChats = () => shellPage(`document.querySelector('[data-route="/"]').click()`)
+    const toggleChats = () => shellPage('document.querySelector("#toggle-chats").click()')
+    const checkChats = (open: boolean) => waitFor(`chats sidebar open=${open}`, async () =>
+      await page('!sidebar.hidden') === open && await shellPage('document.querySelector("#toggle-chats").title') === `${open ? 'Hide' : 'Show'} chats (⌘\\)`)
+    await checkChats(true)
+    await clickChats()
+    await toggleChats()
+    await checkChats(false)
+    await toggleChats()
+    await checkChats(true)
+    wc.sendInputEvent({ type: 'keyDown', keyCode: '\\', modifiers: ['meta'] })
+    wc.sendInputEvent({ type: 'keyUp', keyCode: '\\', modifiers: ['meta'] })
+    await checkChats(false)
+    await clickChats()
+    await checkChats(true)
+    assert(await page('window.navClicks.length === window.beforeChats && next === 0 && tabs.length === 1 && tabs[0].title === "m365 proxy" && window.gestures.length === 1'), 'Chats rail disturbed the selected conversation')
     await page('window.fixtureReset()')
     await waitFor('reset single chat', async () => (await shellTabs())[0] === 'Robot scene graphs')
     await page('document.querySelector("#header").append(document.createElement("button"))')
@@ -652,7 +695,7 @@ app.whenReady().then(async () => {
     else if (action === 'tab-menu' && typeof payload === 'string') owner.tabMenu(payload)
     else if (action === 'hide-inner-nav' && typeof payload === 'boolean') { state.hideInnerNav = payload; for (const item of windows) { item.applyCSS(); item.update() } scheduleSave() }
     else if (action === 'online') owner.online()
-    else if (['new-tab', 'back', 'forward', 'reload', 'preferences'].includes(action)) owner.command(action)
+    else if (['new-tab', 'toggle-chats', 'back', 'forward', 'reload', 'preferences'].includes(action)) owner.command(action)
   })
   ipcMain.handle('shell:preferences', (event, value: unknown) => {
     const owner = fromShell(event.sender)

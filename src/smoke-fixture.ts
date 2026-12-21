@@ -10,14 +10,30 @@ export const smokeFixture = `<!doctype html>
 <div id="workspace-fixture">
   <div data-slot="pinned-section" data-open="false"><button>Pinned</button></div>
   <div data-slot="agent-section">
-    <div data-slot="agent-group" aria-label="personal · This device" aria-current="true"><div data-slot="agent-heading" data-working="true"><button aria-expanded="false">personal</button></div></div>
-    <div data-slot="agent-group"><div data-slot="agent-heading" data-working="false" data-active-agent><button aria-expanded="false">work · This device</button></div></div>
+    <div data-slot="agent-group" aria-label="personal · This device" aria-current="true"><div data-slot="agent-heading" data-working="true"><button class="portal-agent-collapse" aria-expanded="false">personal</button></div></div>
+    <div data-slot="agent-group"><div data-slot="agent-heading" data-working="false" data-active-agent><button class="portal-agent-collapse" aria-expanded="false">work · This device</button></div></div>
   </div>
 </div>
 <div data-zone-tabstrip id="tool-strip"><div role="tablist"><div data-slot="pane-tab" data-tree-tab="tool:1" role="tab">Tool</div></div></div>
 <div data-window-drag-handle id="header"></div>
-<div id="conversation">Conversation controls</div>
+<header id="conversation"><button data-slot="portal-chats-toggle" aria-expanded="true" aria-label="Hide chats">Chats</button><button aria-label="Show right sidebar">Tools</button></header>
+<footer data-slot="portal-status-bar"><span>Agentic</span><button data-slot="portal-status-bar-toggle">⬒</button></footer>
 <script>
+const statusBar = document.querySelector('footer');
+statusBar.hidden = localStorage.getItem('hermes.desktop.interfaceMode.v1') === 'simple';
+statusBar.firstElementChild.hidden = localStorage.getItem('hermes.desktop.portalStatusBar.v1') !== 'true';
+statusBar.querySelector('button').onclick = () => {
+  const items = statusBar.firstElementChild;
+  items.hidden = !items.hidden;
+  localStorage.setItem('hermes.desktop.portalStatusBar.v1', String(!items.hidden));
+};
+const chats = document.querySelector('[data-slot="portal-chats-toggle"]');
+const sidebar = document.querySelector('aside');
+chats.onclick = () => {
+  sidebar.hidden = !sidebar.hidden;
+  chats.setAttribute('aria-expanded', String(!sidebar.hidden));
+  chats.ariaLabel = sidebar.hidden ? 'Show chats' : 'Hide chats';
+};
 window.__bootNonce = Math.random(); window.notificationHookReady = window.__miraNotifications; window.navClicks = []; window.gestures = [];
 const workspaceFixture = document.querySelector('#workspace-fixture');
 workspaceFixture.querySelector('[data-slot="pinned-section"] button').onclick = () => workspaceFixture.querySelector('[data-slot="pinned-section"]').setAttribute('data-open', 'true');
@@ -63,7 +79,12 @@ document.querySelectorAll('[data-session-key]').forEach(row => {
   button.addEventListener('click', open); button.addEventListener('auxclick', e => { if (e.button === 1) open(e); });
 });
 const paths = {chat:'/', profiles:'/profiles', capabilities:'/connections', artifacts:'/artifacts', cron:'/cron'};
-document.querySelectorAll('[data-nav-spot]').forEach(button => button.addEventListener('click', () => { const spot = button.dataset.navSpot; window.navClicks.push(spot); location.hash = '#' + paths[spot]; onChat = spot === 'chat'; if (onChat) setTimeout(render, 40); else render(); }));
+document.querySelectorAll('[data-nav-spot]').forEach(button => button.addEventListener('click', () => {
+  const spot = button.dataset.navSpot;
+  window.navClicks.push(spot);
+  if (spot === 'chat' && onChat && location.hash === '#/') { chats.click(); return; }
+  location.hash = '#' + paths[spot]; onChat = spot === 'chat'; if (onChat) setTimeout(render, 40); else render();
+}));
 document.querySelector('[aria-label="Hermes Market"]').addEventListener('click', () => { window.navClicks.push('market'); location.hash = '#/capabilities'; onChat = false; render(); });
 window.addEventListener('keydown', e => {
   if (e.key.toLowerCase() === 't' && ((e.metaKey && e.ctrlKey) || e.altKey)) {

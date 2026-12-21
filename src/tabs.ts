@@ -1,7 +1,7 @@
 import type { HermesProfile } from './workspaces'
 
 export interface HermesTab { id: string; title: string; active: boolean; closeable: boolean; pinned: boolean }
-export interface HermesSnapshot { tabs: HermesTab[]; title: string; hash: string; singleTitle?: string; profiles?: HermesProfile[]; hasPinned?: boolean }
+export interface HermesSnapshot { tabs: HermesTab[]; title: string; hash: string; singleTitle?: string; profiles?: HermesProfile[]; hasPinned?: boolean; chatsOpen?: boolean }
 
 /** Hermes owns tab order and selection; the shell only computes targets. */
 export function tabByNumber(tabs: HermesTab[], number: number): HermesTab | undefined {
