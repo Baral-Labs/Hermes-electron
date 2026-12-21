@@ -98,12 +98,6 @@ function renderSites(state: ShellSnapshot) {
     btn.classList.toggle('active', selected)
     btn.setAttribute('aria-pressed', String(selected))
   })
-  // When a Hermes nav action fires, switch back from site view
-  if (!activeSiteId) {
-    document.querySelectorAll<HTMLButtonElement>('.rail-button[data-route], .workspace-button, #brand, #new-tab').forEach(el => {
-      (el as HTMLElement).onclick = (el as any).__origOnclick ?? (el as HTMLElement).onclick
-    })
-  }
 }
 
 for (const name of ['toggle-chats', 'back', 'forward', 'reload'] as const) { byId(name).innerHTML = svg(name); byId(name).onclick = () => action(name) }

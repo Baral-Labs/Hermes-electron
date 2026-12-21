@@ -1,6 +1,6 @@
 {
   "name": "hermes-electron",
-  "version": "1.4.0",
+  "version": "1.4.1",
   "license": "GPL-3.0",
   "description": "Lightweight macOS Electron wrapper for the Hermes Agent web app with native tabs and persistent sidebar rail",
   "author": "Baral Labs",
@@ -27,15 +27,38 @@
   "build": {
     "appId": "com.barallabs.hermes-electron",
     "productName": "Hermes Electron",
-    "directories": { "output": "dist", "buildResources": "build" },
-    "files": ["out/**/*", "package.json"],
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "files": [
+      "out/**/*",
+      "package.json"
+    ],
     "mac": {
       "category": "public.app-category.productivity",
       "icon": "build/icon.icns",
-      "extendInfo": { "NSMicrophoneUsageDescription": "Hermes Electron uses the microphone for voice conversations." },
-      "target": [{ "target": "dmg", "arch": ["arm64"] }, { "target": "dir", "arch": ["arm64"] }],
+      "extendInfo": {
+        "NSMicrophoneUsageDescription": "Hermes Electron uses the microphone for voice conversations."
+      },
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "arm64"
+          ]
+        },
+        {
+          "target": "dir",
+          "arch": [
+            "arm64"
+          ]
+        }
+      ],
       "identity": null
     },
-    "dmg": { "artifactName": "Hermes-Electron-${version}-${arch}.${ext}" }
+    "dmg": {
+      "artifactName": "Hermes-Electron-${version}-${arch}.${ext}"
+    }
   }
 }

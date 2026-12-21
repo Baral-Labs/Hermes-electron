@@ -107,15 +107,16 @@ function scheduleSave() { if (quitting) return; clearTimeout(saveTimer); saveTim
 function openExternal(url: string) {
   try { if (['http:', 'https:'].includes(new URL(url).protocol)) void shell.openExternal(url).catch(console.error) } catch { /* ignore invalid URLs */ }
 }
+let activeAuthPrompt: BrowserWindow | undefined
 function showAuthPrompt(parent: BrowserWindow, realm: string, origin: string, onSubmit: (u: string, p: string, remember: boolean) => void, onCancel: () => void) {
   const prompt = new BrowserWindow({
     parent, modal: true, width: 380, height: 240, resizable: false, minimizable: false, maximizable: false,
     title: 'Sign In', titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'default',
     backgroundColor: '#252525', show: false,
-    webPreferences: { contextIsolation: true, sandbox: true, nodeIntegration: false }
+    webPreferences: { preload: join(__dirname, 'auth-preload.js'), contextIsolation: true, sandbox: true, nodeIntegration: false }
   })
+  activeAuthPrompt = prompt
   const label = realm ? `Sign in to "${realm.slice(0, 60)}"` : 'Sign in'
-  const channel = `auth-prompt-${Date.now()}-${Math.random().toString(36).slice(2)}`
   const html = `<!doctype html><html><head><meta charset="utf-8"><style>
     *{box-sizing:border-box;margin:0;padding:0}body{font:13px -apple-system,sans-serif;color:#e5e4e0;background:#252525;padding:24px 20px;display:flex;flex-direction:column;gap:12px}
     h2{font-size:14px;font-weight:600}label{font-size:12px;color:#969591;display:block;margin-bottom:4px}
@@ -133,29 +134,27 @@ function showAuthPrompt(parent: BrowserWindow, realm: string, origin: string, on
   <div class="btns"><button id="cancel">Cancel</button><button class="primary" id="ok">Sign In</button></div>
   <script>
     document.getElementById('ok').onclick = () => {
-      window.__authResult = {u:document.getElementById('u').value, p:document.getElementById('p').value, r:document.getElementById('r').checked};
-      window.__authDone = true;
+      window.authPrompt.submit({u:document.getElementById('u').value, p:document.getElementById('p').value, r:document.getElementById('r').checked});
     };
-    document.getElementById('cancel').onclick = () => { window.__authResult = null; window.__authDone = true; };
+    document.getElementById('cancel').onclick = () => window.authPrompt.submit(null);
     document.getElementById('u').focus();
     document.addEventListener('keydown', e => { if (e.key==='Escape') document.getElementById('cancel').click(); if (e.key==='Enter') document.getElementById('ok').click(); });
   </script></body></html>`
   let handled = false
-  const wc = prompt.webContents
-  const poll = setInterval(async () => {
-    if (prompt.isDestroyed()) { clearInterval(poll); return }
-    try {
-      const done = await wc.executeJavaScript('window.__authDone === true')
-      if (!done) return
-      clearInterval(poll)
-      handled = true
-      const data = await wc.executeJavaScript('window.__authResult')
-      if (data) onSubmit(String(data.u ?? ''), String(data.p ?? ''), Boolean(data.r))
-      else onCancel()
-      if (!prompt.isDestroyed()) prompt.close()
-    } catch { /* window may have closed */ }
-  }, 100)
-  prompt.once('closed', () => { clearInterval(poll); if (!handled) onCancel() })
+  const onResult = (event: { sender: WebContents }, value: unknown) => {
+    if (handled || prompt.isDestroyed() || event.sender !== prompt.webContents) return
+    handled = true
+    const result = value && typeof value === 'object' ? value as Record<string, unknown> : null
+    if (result) onSubmit(String(result.u ?? ''), String(result.p ?? ''), result.r === true)
+    else onCancel()
+    prompt.close()
+  }
+  ipcMain.on('auth:result', onResult)
+  prompt.once('closed', () => {
+    ipcMain.removeListener('auth:result', onResult)
+    if (activeAuthPrompt === prompt) activeAuthPrompt = undefined
+    if (!handled) onCancel()
+  })
   void prompt.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`)
   prompt.once('ready-to-show', () => prompt.show())
 }
@@ -282,6 +281,7 @@ function sendTab(action: string, value?: string, restore?: boolean) {
   if (data && !data.failedUrl && sameOrigin(data.view.webContents.getURL(), state.baseUrl)) data.view.webContents.send('tab:command', action, value, restore)
 }
 function setWorkspace(filter: WorkspaceFilter) {
+  showHermes()
   state.workspaceFilter = normalizeWorkspaceFilter(filter)
   sendTab('workspace', state.workspaceFilter)
   // The persisted preference is shared; update other views without navigating them.
@@ -293,9 +293,10 @@ function setWorkspace(filter: WorkspaceFilter) {
   }
   update(); scheduleSave()
 }
-function select(id: string) { if (data?.hermes.tabs.some(tab => tab.id === id)) { clearPendingNewTab(data); sendTab('activate', id); update(); data.view.webContents.focus() } }
+function select(id: string) { showHermes(); if (data?.hermes.tabs.some(tab => tab.id === id)) { clearPendingNewTab(data); sendTab('activate', id); update(); data.view.webContents.focus() } }
 function closeTab(id: string) { if (data?.hermes.tabs.some(tab => tab.id === id && tab.closeable)) { clearPendingNewTab(data); sendTab('close', id); update() } }
 function navigate(route: string) {
+  showHermes()
   if (!data || !ROUTES.some(item => item.path === route)) return
   clearPendingNewTab(data)
   if (!data.failedUrl && sameOrigin(data.view.webContents.getURL(), state.baseUrl)) sendTab('navigate', route)
@@ -316,7 +317,7 @@ function historyAction(name: 'back' | 'forward' | 'reload' | 'hard-reload') {
 function command(name: string) {
   const wc = data?.view.webContents, tabs = data?.hermes.tabs ?? []
   // Any Hermes command switches back from a site view
-  if (currentSiteId && !name.startsWith('site:')) showHermes()
+  if (currentSiteId && !name.startsWith('site:') && !['cycle-sites', 'preferences', 'toggle-sidebar'].includes(name)) showHermes()
   switch (name) {
     case 'toggle-chats': sendTab('toggle-chats'); break
     case 'notifications': data?.view.webContents.focus(); sendTab('notifications'); break
@@ -848,25 +849,28 @@ async function runSmoke(instance: MiraWindow, goOnline: () => void, offlineReque
       })()`)
       return !!result
     })
-    // --- Sidebar sites smoke ---
-    // Add the smoke site now (after all layout-sensitive tests are done)
-    state.sites = [{ id: '__smoke_site__', label: 'Smoke Site', url: `http://127.0.0.1:${sitePort}/` }]
+    // --- Sidebar sites smoke: real rail click, Basic Auth prompt, real z-order, return without reload ---
+    state.sites = [{ id: '__smoke_site__', label: 'Smoke Site', url: `http://127.0.0.1:${sitePort}/protected` }]
     installMenu()
     instance.update()
     const bootNonceBeforeSite = await page('window.__bootNonce')
-    // Subscribe shell to track snapshots for site assertions (return null so structured clone succeeds)
-    await shellPage('window.mira.onState(s => { window.__lastSnap = s }); null')
-    instance.update()
-    await waitFor('shell snapshot with sites', async () => (await shellPage('window.__lastSnap?.sites?.length')) > 0)
-    // Activate site view via IPC action
-    await shellPage("window.mira.action('show-site', '__smoke_site__')")
-    await waitFor('site activeSiteId in snapshot', async () => (await shellPage('window.__lastSnap?.activeSiteId')) === '__smoke_site__')
-    // Verify site view is loaded
-    const sv = instance.activeSiteId()
-    assert(sv === '__smoke_site__', `Expected activeSiteId '__smoke_site__', got '${sv}'`)
-    // Return to Hermes
-    await shellPage("window.mira.action('show-hermes')")
-    await waitFor('hermes view restored', async () => !(await shellPage('window.__lastSnap?.activeSiteId')))
+    const topView = () => instance.win.contentView.children.at(-1)
+    const siteButton = `document.querySelector('#sites-rail [data-site-id="__smoke_site__"]')`
+    await waitFor('site rail button', async () => await shellPage(`!!${siteButton} && !document.querySelector('#sites-rail').hidden`))
+    await shellPage(`${siteButton}.click()`)
+    await waitFor('basic auth prompt', async () => !!activeAuthPrompt && !activeAuthPrompt.isDestroyed() && !activeAuthPrompt.webContents.isLoading()
+      && await activeAuthPrompt.webContents.executeJavaScript('!!window.authPrompt && !!document.getElementById("ok")'))
+    await activeAuthPrompt!.webContents.executeJavaScript('document.getElementById("u").value = "smoke"; document.getElementById("p").value = "smoke-pass"; document.getElementById("r").checked = false; document.getElementById("ok").click(); true')
+    await waitFor('site view on top and authenticated', async () => {
+      const top = topView()
+      if (!(top instanceof WebContentsView) || top === data.view) return false
+      const swc = top.webContents
+      return !swc.isLoading() && swc.getURL().endsWith(`:${sitePort}/protected`) && await swc.executeJavaScript('document.body?.id === "smoke-site"')
+    })
+    await waitFor('site button active', async () => await shellPage(`${siteButton}.classList.contains('active')`))
+    assert(instance.activeSiteId() === '__smoke_site__', 'Site view not marked active')
+    await shellPage(`document.querySelector('[data-route="/kanban"]').click()`)
+    await waitFor('hermes view back on top', async () => topView() === data.view && !instance.activeSiteId() && await shellPage(`!${siteButton}.classList.contains('active')`))
     assert(await page('window.__bootNonce') === bootNonceBeforeSite, 'Site view switch reloaded the Hermes page')
     console.log('SMOKE PASS: workspace rail/discovery/filtering/shortcuts/reload, chat tabs, row gestures, rail navigation, kanban route, notifications bell, independent windows, offline retry, sidebar sites')
     clearTimeout(timeout); closeServer(); app.exit(0)
