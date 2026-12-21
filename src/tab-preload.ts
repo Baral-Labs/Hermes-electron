@@ -2,13 +2,16 @@ import { contextBridge, ipcRenderer, webFrame } from 'electron'
 import type { HermesSnapshot } from './tabs'
 import { parseAgentGroupLabel, profileIdFromFilter, normalizeWorkspaceFilter, type HermesProfile, type WorkspaceFilter } from './workspaces'
 
-// Hermes reads these atoms at module initialization. Simple omits even the
-// status-bar toggle; absence of the mode key selects Advanced. Seed once.
+// Hermes reads these atoms at module initialization. Simple omits both the
+// status bar and plugin nav entries like Kanban; absence of the mode key selects Advanced.
+// Migrate once per partition (including existing partitions) so both work out of the box.
 if (location.protocol === 'https:' || location.protocol === 'http:') {
   try {
+    const seeded = 'hermes.electron.advancedSeeded.v1'
     const bar = 'hermes.desktop.portalStatusBar.v1'
     const mode = 'hermes.desktop.interfaceMode.v1'
-    if (localStorage.getItem(bar) === null) {
+    if (!localStorage.getItem(seeded) || localStorage.getItem(bar) === null) {
+      localStorage.setItem(seeded, '1')
       localStorage.setItem(bar, 'true')
       if (localStorage.getItem(mode) === 'simple') localStorage.removeItem(mode)
     }
@@ -251,15 +254,20 @@ ipcRenderer.on('tab:command', (_event, action: string, value?: string, restore?:
     const spots: Record<string, string> = { '/': 'chat', '/profiles': 'profiles', '/connections': 'capabilities', '/artifacts': 'artifacts', '/cron': 'cron', '/kanban': 'kanban' }
     const spot = spots[value]
     const nav = document.querySelector('[data-slot="global-nav"]')
+    const navButtons = () => Array.from(nav?.querySelectorAll<HTMLElement>('button, a') || [])
     const button = value === '/capabilities'
-      ? Array.from(nav?.querySelectorAll<HTMLButtonElement>('button') || []).find(el => /hermes market/i.test(el.getAttribute('aria-label') || '') || /hermes market/i.test(el.textContent?.trim() || ''))
+      ? navButtons().find(el => /hermes market/i.test(el.getAttribute('aria-label') || '') || /hermes market/i.test(el.textContent?.trim() || ''))
       : (spot && nav?.querySelector<HTMLElement>(`[data-nav-spot="${spot}"]`)) || (value === '/connections' ? nav?.querySelector<HTMLElement>('button[aria-label="Connections"]') : null)
-        || (value === '/kanban' ? Array.from(nav?.querySelectorAll<HTMLButtonElement>('button') || []).find(el => /kanban/i.test(el.getAttribute('aria-label') || '') || /kanban/i.test(el.textContent?.trim() || '')) : null)
+        || (value === '/kanban' ? navButtons().find(el => /kanban/i.test(el.getAttribute('aria-label') || '') || /kanban/i.test(el.textContent?.trim() || '')) : null)
     if (button) button.click()
     else location.hash = `#${value}`
   } else if (action === 'notifications') {
     const bell = document.querySelector<HTMLElement>('[data-nav-spot="notifications"] button, [data-nav-spot="notifications"]')
-    if (bell) bell.click()
+    if (bell) {
+      bell.focus({ preventScroll: true })
+      bell.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, button: 0 }))
+      bell.click()
+    }
   }
 })
 // Let Hermes handle ordinary clicks; turn a double-click into its native Cmd+Click gesture.
