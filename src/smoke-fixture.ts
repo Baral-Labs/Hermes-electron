@@ -1,11 +1,24 @@
 // Stateful stand-in for Hermes's React-owned navigation, session rows and tabs.
 export const smokeFixture = `<!doctype html>
+<html data-shell="portal">
 <meta charset="utf-8">
 <title>Hermes</title>
 <style>[data-zone-tabstrip], [data-slot="portal-session-tab"] { height: 36px; border: 1px solid; } [data-window-drag-handle] { height: 38px }</style>
-<div data-slot="global-nav" class="portal-rail portal-global-nav">
-  <button data-nav-spot="chat">Chats</button><button data-nav-spot="profiles">Agents</button><button data-nav-spot="capabilities" aria-label="Connections">Connections</button><button aria-label="Hermes Market">Hermes Market</button><button data-nav-spot="artifacts">Library</button><button data-nav-spot="cron">Routines</button><button data-nav-spot="kanban">Kanban</button><button data-nav-spot="notifications" aria-label="Notifications, 3 unread"><span data-slot="rail-alert" data-tone="news"></span><span data-slot="nav-unread-count">3</span></button>
-</div>
+<nav aria-label="Hermes" data-slot="global-nav" class="portal-rail portal-global-nav shrink-0">
+  <div data-slot="rail-core" class="portal-rail-group shrink-0">
+    <button data-nav-spot="chat" aria-label="Chats">Chats</button>
+    <button data-nav-spot="profiles" aria-label="Agents">Agents</button>
+    <button data-nav-spot="capabilities" aria-label="Connections">Connections</button>
+    <button aria-label="Hermes Market">Hermes Market</button>
+    <button data-nav-spot="artifacts" aria-label="Library">Library</button>
+    <button data-nav-spot="cron" aria-label="Routines">Routines</button>
+    <button data-nav-spot="inbox" aria-label="Inbox">Inbox</button>
+    <button aria-label="Kanban" class="portal-nav-row" data-context-menu-skip="" data-nav-spot="plugin" type="button" data-state="closed" data-slot="tooltip-trigger">Kanban</button>
+  </div>
+  <div class="portal-rail-group portal-rail-foot" style="padding: 0 12px">
+    <button style="width:100%" aria-label="Notifications" class="portal-nav-row" data-nav-spot="notifications" type="button" aria-haspopup="dialog" aria-expanded="false" data-state="closed" data-slot="tooltip-trigger"><span data-slot="rail-alert" data-tone="news"></span><span data-slot="nav-unread-count">3</span></button>
+  </div>
+</nav>
 <aside><div data-session-key="42"><a href="#/chat/42" data-slot="row-button">m365 proxy<span> conversation</span></a><button aria-label="Actions">⋯</button></div><div data-session-key="99"><a href="#/chat/99" data-slot="row-button">Another chat</a></div></aside>
 <div id="workspace-fixture">
   <div data-slot="pinned-section" data-open="false"><button>Pinned</button></div>
@@ -17,15 +30,18 @@ export const smokeFixture = `<!doctype html>
 <div data-zone-tabstrip id="tool-strip"><div role="tablist"><div data-slot="pane-tab" data-tree-tab="tool:1" role="tab">Tool</div></div></div>
 <div data-window-drag-handle id="header"></div>
 <header id="conversation"><button data-slot="portal-chats-toggle" aria-expanded="true" aria-label="Hide chats">Chats</button><button aria-label="Show right sidebar">Tools</button></header>
-<footer data-slot="portal-status-bar"><span>Agentic</span><button data-slot="portal-status-bar-toggle">⬒</button></footer>
+<div data-slot="portal-status-bar"><span>Agentic</span><button data-slot="portal-status-bar-toggle">⬒</button></div>
 <script>
-const statusBar = document.querySelector('footer');
-statusBar.hidden = localStorage.getItem('hermes.desktop.interfaceMode.v1') === 'simple';
-statusBar.firstElementChild.hidden = localStorage.getItem('hermes.desktop.portalStatusBar.v1') !== 'true';
+const statusBar = document.querySelector('[data-slot=portal-status-bar]');
+function showBar(open) {
+  statusBar.dataset.open = String(open);
+  statusBar.firstElementChild.hidden = !open;
+  statusBar.querySelector('button').setAttribute('aria-expanded', String(open));
+}
+showBar(localStorage.getItem('hermes.desktop.interfaceMode.v1') !== 'simple' && localStorage.getItem('hermes.desktop.portalStatusBar.v1') !== 'false');
 statusBar.querySelector('button').onclick = () => {
-  const items = statusBar.firstElementChild;
-  items.hidden = !items.hidden;
-  localStorage.setItem('hermes.desktop.portalStatusBar.v1', String(!items.hidden));
+  showBar(statusBar.firstElementChild.hidden);
+  localStorage.setItem('hermes.desktop.portalStatusBar.v1', statusBar.dataset.open);
 };
 const chats = document.querySelector('[data-slot="portal-chats-toggle"]');
 const sidebar = document.querySelector('aside');
@@ -79,10 +95,24 @@ document.querySelectorAll('[data-session-key]').forEach(row => {
   button.addEventListener('click', open); button.addEventListener('auxclick', e => { if (e.button === 1) open(e); });
 });
 const paths = {chat:'/', profiles:'/profiles', capabilities:'/connections', artifacts:'/artifacts', cron:'/cron', kanban:'/kanban'};
+if (!JSON.parse(localStorage.getItem('hermes.desktop.pluginDecisions.v2') || '{}').kanban) {
+  document.querySelector('[aria-label=Kanban]').remove();
+  delete paths.kanban;
+}
 document.querySelectorAll('[data-nav-spot]').forEach(button => button.addEventListener('click', () => {
-  const spot = button.dataset.navSpot;
+  const spot = button.dataset.navSpot === 'plugin' ? button.ariaLabel.toLowerCase() : button.dataset.navSpot;
   window.navClicks.push(spot);
-  if (spot === 'notifications') { window.notifTrayOpen = (window.notifTrayOpen || 0) + 1; return; }
+  if (spot === 'notifications') {
+    const existing = document.querySelector('[data-slot=notification-tray]');
+    button.setAttribute('aria-expanded', String(!existing));
+    if (existing) return existing.remove();
+    const tray = document.createElement('div');
+    tray.dataset.slot = 'notification-tray';
+    const anchor = button.getBoundingClientRect();
+    tray.style.cssText = 'position:fixed;width:344px;height:200px;top:0;left:' + (anchor.right + 20) + 'px';
+    document.body.append(tray);
+    return;
+  }
   if (spot === 'chat' && onChat && location.hash === '#/') { chats.click(); return; }
   if (paths[spot]) { location.hash = '#' + paths[spot]; onChat = spot === 'chat'; if (onChat) setTimeout(render, 40); else render(); }
 }));

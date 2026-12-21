@@ -2,20 +2,19 @@ import { contextBridge, ipcRenderer, webFrame } from 'electron'
 import type { HermesSnapshot } from './tabs'
 import { parseAgentGroupLabel, profileIdFromFilter, normalizeWorkspaceFilter, type HermesProfile, type WorkspaceFilter } from './workspaces'
 
-// Hermes reads these atoms at module initialization. Simple omits both the
-// status bar and plugin nav entries like Kanban; absence of the mode key selects Advanced.
-// Migrate once per partition (including existing partitions) so both work out of the box.
+// Hermes registers the bundled Kanban route at startup only if opted in.
+// Default it on for the shell rail, preserving explicit choices and Hermes's v1 migration.
 if (location.protocol === 'https:' || location.protocol === 'http:') {
   try {
-    const seeded = 'hermes.electron.advancedSeeded.v1'
-    const bar = 'hermes.desktop.portalStatusBar.v1'
-    const mode = 'hermes.desktop.interfaceMode.v1'
-    if (!localStorage.getItem(seeded) || localStorage.getItem(bar) === null) {
-      localStorage.setItem(seeded, '1')
-      localStorage.setItem(bar, 'true')
-      if (localStorage.getItem(mode) === 'simple') localStorage.removeItem(mode)
+    const key = 'hermes.desktop.pluginDecisions.v2'
+    const raw = localStorage.getItem(key)
+    const choices = raw ? JSON.parse(raw) : Object.fromEntries(
+      JSON.parse(localStorage.getItem('hermes.desktop.disabledPlugins.v1') || '[]').map((id: string) => [id, false])
+    )
+    if (!Array.isArray(choices) && !('kanban' in choices)) {
+      localStorage.setItem(key, JSON.stringify({ ...choices, kanban: true }))
     }
-  } catch { /* Storage may be disabled. */ }
+  } catch { /* Leave unavailable or malformed storage alone. */ }
 }
 
 contextBridge.exposeInMainWorld('miraTab', {
@@ -251,23 +250,18 @@ ipcRenderer.on('tab:command', (_event, action: string, value?: string, restore?:
     toggleChats()
   } else if (action === 'navigate' && value) {
     if (value === '/' && isOnChatRoute()) return showChats()
-    const spots: Record<string, string> = { '/': 'chat', '/profiles': 'profiles', '/connections': 'capabilities', '/artifacts': 'artifacts', '/cron': 'cron', '/kanban': 'kanban' }
+    const spots: Record<string, string> = { '/': 'chat', '/profiles': 'profiles', '/connections': 'capabilities', '/artifacts': 'artifacts', '/cron': 'cron' }
     const spot = spots[value]
     const nav = document.querySelector('[data-slot="global-nav"]')
     const navButtons = () => Array.from(nav?.querySelectorAll<HTMLElement>('button, a') || [])
     const button = value === '/capabilities'
       ? navButtons().find(el => /hermes market/i.test(el.getAttribute('aria-label') || '') || /hermes market/i.test(el.textContent?.trim() || ''))
       : (spot && nav?.querySelector<HTMLElement>(`[data-nav-spot="${spot}"]`)) || (value === '/connections' ? nav?.querySelector<HTMLElement>('button[aria-label="Connections"]') : null)
-        || (value === '/kanban' ? navButtons().find(el => /kanban/i.test(el.getAttribute('aria-label') || '') || /kanban/i.test(el.textContent?.trim() || '')) : null)
+        || (value === '/kanban' ? nav?.querySelector<HTMLElement>('[data-nav-spot="plugin"][aria-label="Kanban"]') : null)
     if (button) button.click()
     else location.hash = `#${value}`
   } else if (action === 'notifications') {
-    const bell = document.querySelector<HTMLElement>('[data-nav-spot="notifications"] button, [data-nav-spot="notifications"]')
-    if (bell) {
-      bell.focus({ preventScroll: true })
-      bell.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, button: 0 }))
-      bell.click()
-    }
+    document.querySelector<HTMLButtonElement>('button[data-nav-spot="notifications"]')?.click()
   }
 })
 // Let Hermes handle ordinary clicks; turn a double-click into its native Cmd+Click gesture.

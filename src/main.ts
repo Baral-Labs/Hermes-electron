@@ -9,7 +9,8 @@ import { smokeFixture } from './smoke-fixture'
 import { normalizeWorkspaceFilter, profileByShortcut, profileFilter, resolveWorkspaceFilter, type WorkspaceFilter } from './workspaces'
 
 const BAR = 38, RAIL = 52, PANEL = 320
-const NAV_CSS = '[data-slot="global-nav"], .portal-global-nav { position: fixed !important; left: -260px !important; top: 0 !important; bottom: 0 !important; width: 240px !important; opacity: 0 !important; pointer-events: none !important; }'
+// Keep the right edge flush with the viewport: Hermes anchors the notification tray here.
+const NAV_CSS = '[data-slot="global-nav"], .portal-global-nav { position: fixed !important; left: -240px !important; top: 0 !important; bottom: 0 !important; width: 240px !important; opacity: 0 !important; pointer-events: none !important; }'
 const STRIP_CSS = `
   button:is([data-slot="portal-chats-toggle"], [data-slot="portal-simple-chats-toggle"]),
   :is(header, [data-window-drag-handle]) button:is([aria-label="Hide chats"], [aria-label="Show chats"]):not([data-nav-spot]) { display: none !important; }
@@ -368,8 +369,8 @@ async function runSmoke(instance: MiraWindow, goOnline: () => void, offlineReque
         buttons[3].classList.contains('active') && buttons[3].getAttribute('aria-pressed') === 'true';
     })()`))
     const workspaceNonce = await page('window.__bootNonce')
-    assert(await page('!!document.querySelector("footer span").offsetHeight'), 'Missing default status bar')
-    await page('document.querySelector("footer button").click()')
+    assert(await page('!!document.querySelector("[data-slot=portal-status-bar] span").offsetHeight'), 'Missing default status bar')
+    await page('document.querySelector("[data-slot=portal-status-bar-toggle]").click()')
     const clickWorkspace = (value: string) => shellPage(`Array.from(document.querySelectorAll('#workspace-rail button')).find(button => button.dataset.workspace === ${JSON.stringify(value)}).click()`)
     const selectedWorkspace = (value: string) => shellPage(`(() => {
       const buttons = Array.from(document.querySelectorAll('#workspace-rail button'));
@@ -462,8 +463,8 @@ async function runSmoke(instance: MiraWindow, goOnline: () => void, offlineReque
     await waitFor('route before workspace reload', () => data.url.endsWith('#/cron'))
     wc.reload()
     await waitFor('workspace reload', () => !wc.isLoading() && data.url.endsWith('#/cron') && data.hermes.singleTitle === 'Robot scene graphs')
-    assert(await page('document.querySelector("footer span").hidden && !document.querySelector("footer").hidden'), 'Status bar collapse did not persist')
-    await page(`localStorage.removeItem('hermes.desktop.portalStatusBar.v1'); localStorage.setItem('hermes.desktop.interfaceMode.v1', 'simple')`)
+    assert(await page('document.querySelector("[data-slot=portal-status-bar] span").hidden && !!document.querySelector("[data-slot=portal-status-bar-toggle]").offsetHeight'), 'Status bar collapse did not persist')
+    await page(`localStorage.removeItem('hermes.desktop.portalStatusBar.v1')`)
     await page(workspaceFixture)
     await waitFor('restored workspace after reload', async () => await page('location.hash === "#/cron" && document.documentElement.getAttribute("data-mira-workspace-mode") === "profile" && document.querySelector(\'[aria-label="personal · This device"]\').getAttribute("data-mira-workspace-match") === "true"'))
     await shellPage('window.mira.action("workspace", "pinned")')
@@ -472,7 +473,7 @@ async function runSmoke(instance: MiraWindow, goOnline: () => void, offlineReque
     await waitFor('route before pinned reload', () => data.url.endsWith('#/cron'))
     wc.reload()
     await waitFor('pinned reload', () => !wc.isLoading() && data.url.endsWith('#/cron') && data.hermes.singleTitle === 'Robot scene graphs')
-    assert(await page('!!document.querySelector("footer span").offsetHeight'), 'Simple mode still suppresses the default status bar')
+    assert(await page('!!document.querySelector("[data-slot=portal-status-bar] span").offsetHeight'), 'Missing status bar after preference reset')
     await page(workspaceFixture)
     await waitFor('restored pinned after reload', async () => await page('location.hash === "#/cron" && document.documentElement.getAttribute("data-mira-workspace-mode") === "pinned" && getComputedStyle(document.querySelector(\'[data-slot="agent-section"]\')).display === "none"') && (await shellPage('window.workspaceState.workspaceFilter')) === 'pinned')
     await shellPage('window.mira.action("workspace", "all")')
@@ -668,9 +669,11 @@ async function runSmoke(instance: MiraWindow, goOnline: () => void, offlineReque
     // Notifications: unread count flows from fixture into shell snapshot and badge
     await waitFor('notification count in snapshot', () => data.hermes.notificationCount === 3)
     await waitFor('notifications badge rendered', async () => await shellPage('document.querySelector("#notifications-btn .notif-badge")?.textContent === "3"'))
-    const notifClicksBefore = await page('window.notifTrayOpen || 0')
     await shellPage('document.querySelector("#notifications-btn").click()')
-    await waitFor('notifications bell clicked', async () => await page('(window.notifTrayOpen || 0)') > notifClicksBefore)
+    await waitFor('notification tray inside viewport', async () => await page(`(() => {
+      const r = document.querySelector('[data-slot=notification-tray]')?.getBoundingClientRect()
+      return r && r.width > 0 && r.height > 0 && r.left >= 0 && r.top >= 0 && r.right <= innerWidth && r.bottom <= innerHeight
+    })()`))
     console.log('SMOKE PASS: workspace rail/discovery/filtering/shortcuts/reload, chat tabs, row gestures, rail navigation, kanban route, notifications bell, independent windows, offline retry')
     clearTimeout(timeout); closeServer(); app.exit(0)
   } catch (error) {
