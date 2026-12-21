@@ -25,3 +25,25 @@
 .dark .workspace-tint-6{background:#57513c;color:#e7dfc2}.dark .workspace-tint-7{background:#454658;color:#d4d5ec}
 .tab-blank{width:28px;min-width:28px;height:32px}.preferences-panel{position:absolute;top:38px;bottom:0;left:52px;width:320px;background:var(--surface);border-right:1px solid var(--border);padding:25px 22px;overflow:auto;user-select:text}.no-sidebar .preferences-panel{left:0}.panel-heading{display:flex;align-items:flex-start;justify-content:space-between}.eyebrow{font-size:9px;letter-spacing:.13em;font-weight:700;color:var(--muted)}h1{font-size:21px;letter-spacing:-.03em;margin:7px 0 0}.close-panel{font-size:22px;color:var(--muted);line-height:1;border-radius:5px;width:25px;height:25px}.close-panel:hover{background:var(--hover)}.panel-intro{color:var(--muted);line-height:1.5;margin:8px 0 27px}.field-label{font-size:12px;font-weight:600;display:block;margin-bottom:8px}input[type=url],select{width:100%;height:34px;border:1px solid var(--border);border-radius:6px;background:var(--input);color:var(--text);padding:0 9px;user-select:text}select{cursor:pointer}.hint,small{font-size:11px;color:var(--muted);line-height:1.4}.hint{margin:6px 0}.divider{height:1px;background:var(--border);margin:22px 0}.toggle-row{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:17px 0;cursor:pointer}.toggle-row strong,.toggle-row small{display:block}.toggle-row strong{font-size:12px;font-weight:600}.toggle-row small{margin-top:4px}.toggle-row input{position:absolute;opacity:0}.switch{width:30px;height:18px;border-radius:20px;background:#b8b7b2;position:relative;flex:none}.switch:after{content:"";position:absolute;top:2px;left:2px;width:14px;height:14px;border-radius:50%;background:white;transition:transform .15s}.toggle-row input:checked+.switch{background:#6875d7}.toggle-row input:checked+.switch:after{transform:translateX(12px)}.toggle-row input:focus-visible+.switch{outline:2px solid var(--accent);outline-offset:2px}.primary{background:#606dcf;color:white;border-radius:6px;font-weight:600;padding:9px 13px}.primary:hover{background:#5260bf}#form-error{font-size:12px;color:#d65d56;min-height:14px}
 #toggle-chats svg{width:18px;height:18px;stroke-width:1.8}
+.sites-rail{width:100%;min-height:0;overflow-y:auto;overflow-x:hidden;display:flex;flex-direction:column;align-items:center;gap:6px;padding:3px 0;scrollbar-width:none;flex-shrink:0}
+.sites-rail::-webkit-scrollbar{display:none}
+.sites-rail[hidden]{display:none}
+.site-button{position:relative;display:grid;place-items:center;flex:none;width:32px;height:32px;padding:0;border-radius:8px;background:var(--hover);color:var(--text);overflow:hidden;transition:border-radius .18s ease}
+.site-button:hover{border-radius:11px;background:var(--hover)}
+.site-button.active{border-radius:11px;background:color-mix(in srgb,var(--accent) 16%,var(--active) 84%);box-shadow:0 1px 3px var(--shadow)}
+.site-button.active:before{content:"";position:absolute;left:-8px;width:3px;height:18px;border-radius:0 3px 3px 0;background:var(--accent)}
+.site-favicon{width:18px;height:18px;object-fit:contain;border-radius:3px}
+.site-initial{font-size:12px;font-weight:700;line-height:1}
+.pref-section-title{font-size:13px;font-weight:600;margin:0 0 8px}
+.sites-list{display:flex;flex-direction:column;gap:6px;margin-bottom:10px}
+.site-row{display:flex;gap:5px;align-items:center}
+.site-label-input{width:90px;height:28px;border:1px solid var(--border);border-radius:5px;background:var(--input);color:var(--text);padding:0 7px;font:inherit;font-size:12px;user-select:text}
+.site-url-input{flex:1;height:28px;border:1px solid var(--border);border-radius:5px;background:var(--input);color:var(--text);padding:0 7px;font:inherit;font-size:12px;user-select:text}
+.site-move-btn,.site-remove-btn{width:22px;height:22px;border-radius:4px;font-size:13px;display:grid;place-items:center;border:1px solid var(--border);background:transparent;color:var(--muted);flex:none}
+.site-move-btn:hover,.site-remove-btn:hover{background:var(--hover);color:var(--text)}
+.site-move-btn:disabled{opacity:.35;cursor:default}
+.sites-add-row{display:flex;gap:5px;align-items:center;margin-bottom:12px}
+.sites-add-row input[type=text],.sites-add-row input[type=url]{height:30px;border:1px solid var(--border);border-radius:5px;background:var(--input);color:var(--text);padding:0 7px;font:inherit;font-size:12px;user-select:text}
+.sites-add-row input[type=text]{width:80px}
+.sites-add-row input[type=url]{flex:1}
+.sites-add-btn{height:30px;padding:0 10px;font-size:12px;white-space:nowrap}

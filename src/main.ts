@@ -1,9 +1,10 @@
-import { app, BrowserWindow, clipboard, ipcMain, Menu, nativeTheme, session, shell, WebContentsView, type WebContents, type MenuItemConstructorOptions } from 'electron'
+import { app, BrowserWindow, clipboard, ipcMain, Menu, nativeTheme, safeStorage, session, shell, WebContentsView, type WebContents, type MenuItemConstructorOptions } from 'electron'
 import { join } from 'node:path'
 import { createServer } from 'node:http'
+import { readFileSync, writeFileSync, mkdirSync } from 'node:fs'
 import { adjacentTab, tabByNumber, type HermesSnapshot } from './tabs'
 import { matchRoute, normalizeBaseUrl, routeFromUrl, routeUrl, sameOrigin, ROUTES } from './routes'
-import { loadState, saveState, type State, type Theme } from './state'
+import { loadState, saveState, sanitizeSites, type Site, type State, type Theme } from './state'
 import type { ShellSnapshot } from './types'
 import { smokeFixture } from './smoke-fixture'
 import { normalizeWorkspaceFilter, profileByShortcut, profileFilter, resolveWorkspaceFilter, type WorkspaceFilter } from './workspaces'
@@ -49,10 +50,36 @@ interface MiraWindow {
   setWorkspace: (filter: WorkspaceFilter) => void
   tabMenu: (id: string) => void; online: () => void; retry: () => void
   togglePrefs: (force?: boolean) => void; openLink: (url: string) => void
+  showSite: (id: string) => void; showHermes: () => void; activeSiteId: () => string | undefined
 }
 const windows = new Set<MiraWindow>()
 let lastActive: MiraWindow | undefined
 const emptyHermes = (): HermesSnapshot => ({ tabs: [], title: '', hash: '', profiles: [], hasPinned: false })
+
+// ---------------------------------------------------------------------------
+// Site credentials — Basic Auth, encrypted via safeStorage
+// ---------------------------------------------------------------------------
+interface StoredCredential { username: string; encryptedPassword: string }
+let credPath = ''
+let credCache: Record<string, StoredCredential> = {}
+function loadCreds() { try { credCache = JSON.parse(readFileSync(credPath, 'utf8')) } catch { credCache = {} } }
+function saveCreds() {
+  try { mkdirSync(join(credPath, '..'), { recursive: true }); writeFileSync(credPath, JSON.stringify(credCache, null, 2), 'utf8') } catch (e) { console.error('Could not save site credentials:', e) }
+}
+function storeCred(origin: string, username: string, password: string) {
+  if (!safeStorage.isEncryptionAvailable()) return
+  try { credCache[origin] = { username, encryptedPassword: safeStorage.encryptString(password).toString('base64') }; saveCreds() } catch (e) { console.error('Could not encrypt credential:', e) }
+}
+function getCred(origin: string): { username: string; password: string } | null {
+  const c = credCache[origin]
+  if (!c || !safeStorage.isEncryptionAvailable()) return null
+  try { return { username: c.username, password: safeStorage.decryptString(Buffer.from(c.encryptedPassword, 'base64')) } } catch { return null }
+}
+
+// ---------------------------------------------------------------------------
+// Per-window site views — keyed by site id, lazily created
+// ---------------------------------------------------------------------------
+interface SiteView { view: WebContentsView; siteId: string }
 
 function isHermesSnapshot(value: unknown): value is HermesSnapshot {
   if (!value || typeof value !== 'object') return false
@@ -80,12 +107,67 @@ function scheduleSave() { if (quitting) return; clearTimeout(saveTimer); saveTim
 function openExternal(url: string) {
   try { if (['http:', 'https:'].includes(new URL(url).protocol)) void shell.openExternal(url).catch(console.error) } catch { /* ignore invalid URLs */ }
 }
+function showAuthPrompt(parent: BrowserWindow, realm: string, origin: string, onSubmit: (u: string, p: string, remember: boolean) => void, onCancel: () => void) {
+  const prompt = new BrowserWindow({
+    parent, modal: true, width: 380, height: 240, resizable: false, minimizable: false, maximizable: false,
+    title: 'Sign In', titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'default',
+    backgroundColor: '#252525', show: false,
+    webPreferences: { contextIsolation: true, sandbox: true, nodeIntegration: false }
+  })
+  const label = realm ? `Sign in to "${realm.slice(0, 60)}"` : 'Sign in'
+  const channel = `auth-prompt-${Date.now()}-${Math.random().toString(36).slice(2)}`
+  const html = `<!doctype html><html><head><meta charset="utf-8"><style>
+    *{box-sizing:border-box;margin:0;padding:0}body{font:13px -apple-system,sans-serif;color:#e5e4e0;background:#252525;padding:24px 20px;display:flex;flex-direction:column;gap:12px}
+    h2{font-size:14px;font-weight:600}label{font-size:12px;color:#969591;display:block;margin-bottom:4px}
+    input{width:100%;height:30px;border:1px solid #464646;border-radius:5px;background:#303030;color:#e5e4e0;padding:0 8px;font:inherit}
+    input:focus{outline:2px solid #6875d7;outline-offset:1px}.row{display:flex;gap:8px;align-items:center;margin-top:4px}
+    .row label{margin:0;display:flex;gap:6px;align-items:center;font-size:11px;color:#969591;cursor:pointer}
+    .btns{display:flex;gap:8px;justify-content:flex-end;margin-top:4px}
+    button{height:28px;padding:0 14px;border-radius:5px;font:inherit;cursor:pointer;border:1px solid #464646;background:#363636;color:#e5e4e0}
+    .primary{background:#606dcf;border-color:#606dcf;color:#fff}
+  </style></head><body>
+  <h2>${label.replace(/</g,'&lt;')}</h2>
+  <div><label>Username</label><input id="u" type="text" autocomplete="username"></div>
+  <div><label>Password</label><input id="p" type="password" autocomplete="current-password"></div>
+  <div class="row"><label><input id="r" type="checkbox" checked><span>Remember for this site</span></label></div>
+  <div class="btns"><button id="cancel">Cancel</button><button class="primary" id="ok">Sign In</button></div>
+  <script>
+    document.getElementById('ok').onclick = () => {
+      window.__authResult = {u:document.getElementById('u').value, p:document.getElementById('p').value, r:document.getElementById('r').checked};
+      window.__authDone = true;
+    };
+    document.getElementById('cancel').onclick = () => { window.__authResult = null; window.__authDone = true; };
+    document.getElementById('u').focus();
+    document.addEventListener('keydown', e => { if (e.key==='Escape') document.getElementById('cancel').click(); if (e.key==='Enter') document.getElementById('ok').click(); });
+  </script></body></html>`
+  let handled = false
+  const wc = prompt.webContents
+  const poll = setInterval(async () => {
+    if (prompt.isDestroyed()) { clearInterval(poll); return }
+    try {
+      const done = await wc.executeJavaScript('window.__authDone === true')
+      if (!done) return
+      clearInterval(poll)
+      handled = true
+      const data = await wc.executeJavaScript('window.__authResult')
+      if (data) onSubmit(String(data.u ?? ''), String(data.p ?? ''), Boolean(data.r))
+      else onCancel()
+      if (!prompt.isDestroyed()) prompt.close()
+    } catch { /* window may have closed */ }
+  }, 100)
+  prompt.once('closed', () => { clearInterval(poll); if (!handled) onCancel() })
+  void prompt.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`)
+  prompt.once('ready-to-show', () => prompt.show())
+}
+
 function createMiraWindow(url = state.tabs[state.activeIndex] || routeUrl(state.baseUrl), parent?: BrowserWindow): MiraWindow {
 const offset = parent && !parent.isDestroyed() ? parent.getBounds() : undefined
 const bounds = offset ? { ...offset, x: offset.x + 28, y: offset.y + 28 } : state.bounds
 const win = new BrowserWindow({ ...bounds, width: bounds?.width ?? 1200, height: bounds?.height ?? 800, minWidth: 760, minHeight: 500, title: 'Hermes Electron', titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'default', backgroundColor: process.platform === 'darwin' ? '#00000000' : (nativeTheme.shouldUseDarkColors ? '#252525' : '#f7f6f3'), ...(process.platform === 'darwin' ? { vibrancy: 'sidebar' as const, visualEffectState: 'active' as const } : {}), show: false, webPreferences: { preload: join(__dirname, 'preload.js'), contextIsolation: true, sandbox: true, nodeIntegration: false } })
 let prefsOpen = false
 let data: AppView | undefined
+let currentSiteId: string | undefined
+const siteViews = new Map<string, SiteView>()
 function snapshot(): ShellSnapshot {
   const wc = data?.view.webContents
   const history = wc?.navigationHistory
@@ -104,7 +186,8 @@ function snapshot(): ShellSnapshot {
     profiles, hasPinned, workspaceFilter: resolveWorkspaceFilter(state.workspaceFilter, profiles, hasPinned),
     sidebarVisible: state.sidebarVisible, chatsOpen: data?.hermes.chatsOpen, prefsOpen, hideInnerNav: state.hideInnerNav,
     theme: state.theme, dark: nativeTheme.shouldUseDarkColors, baseUrl: state.baseUrl, platform: process.platform,
-    notificationCount: data?.hermes.notificationCount
+    notificationCount: data?.hermes.notificationCount,
+    sites: state.sites, ...(currentSiteId ? { activeSiteId: currentSiteId } : {})
   }
 }
 function update() { if (win && !win.isDestroyed() && !win.webContents.isDestroyed()) win.webContents.send('shell:state', snapshot()) }
@@ -113,7 +196,10 @@ function layout() {
   if (data) {
     const [width, height] = win.getContentSize()
     const x = (state.sidebarVisible ? RAIL : 0) + (prefsOpen ? PANEL : 0)
-    data.view.setBounds({ x, y: BAR, width: Math.max(0, width - x), height: Math.max(0, height - BAR) })
+    const viewBounds = { x, y: BAR, width: Math.max(0, width - x), height: Math.max(0, height - BAR) }
+    data.view.setBounds(viewBounds)
+    // Keep all site views at the same bounds; visibility is controlled by z-order
+    for (const sv of siteViews.values()) sv.view.setBounds(viewBounds)
   }
   update()
 }
@@ -229,6 +315,8 @@ function historyAction(name: 'back' | 'forward' | 'reload' | 'hard-reload') {
 }
 function command(name: string) {
   const wc = data?.view.webContents, tabs = data?.hermes.tabs ?? []
+  // Any Hermes command switches back from a site view
+  if (currentSiteId && !name.startsWith('site:')) showHermes()
   switch (name) {
     case 'toggle-chats': sendTab('toggle-chats'); break
     case 'notifications': data?.view.webContents.focus(); sendTab('notifications'); break
@@ -242,7 +330,17 @@ function command(name: string) {
     case 'toggle-sidebar': state.sidebarVisible = !state.sidebarVisible; for (const item of windows) item.layout(); scheduleSave(); break
     case 'preferences': togglePrefs(); break
     case 'devtools': wc?.toggleDevTools(); break
-    default: if (/^tab-[1-9]$/.test(name)) { const tab = tabByNumber(tabs, Number(name.slice(4))); if (tab) select(tab.id) }
+    case 'cycle-sites': {
+      const sites = state.sites
+      if (!sites.length) break
+      const idx = sites.findIndex(s => s.id === currentSiteId)
+      const next = sites[(idx + 1) % sites.length]
+      showSite(next.id)
+      break
+    }
+    default:
+      if (/^site:/.test(name)) { const id = name.slice(5); showSite(id); break }
+      if (/^tab-[1-9]$/.test(name)) { const tab = tabByNumber(tabs, Number(name.slice(4))); if (tab) select(tab.id) }
   }
 }
 function installShortcuts(wc: WebContents) {
@@ -275,6 +373,7 @@ function installShortcuts(wc: WebContents) {
       }
       if (code === 'KeyP' || key === 'p') { event.preventDefault(); setWorkspace('pinned'); return }
       if (code === 'KeyI' || key === 'i') name = 'devtools'
+      if ((code === 'KeyS' || key === 's') && state.sites.length) { event.preventDefault(); command('cycle-sites'); return }
     }
     if (name) { event.preventDefault(); command(name) }
   })
@@ -315,24 +414,95 @@ function pageMenu(wc: WebContents, params: Electron.ContextMenuParams) {
   win.once('ready-to-show', () => { if (!smoke) win.show() })
   void win.loadFile(join(__dirname, 'index.html'))
   createView(url)
-  const instance: MiraWindow = { win, data: data!, prefsOpen: () => prefsOpen, update, layout, applyCSS, command, navigate, select, closeTab, setWorkspace, tabMenu, online, retry, togglePrefs, openLink }
+  function createSiteView(site: Site): SiteView {
+    const sitePartition = session.fromPartition('persist:mira-sites')
+    const view = new WebContentsView({ webPreferences: { partition: 'persist:mira-sites', contextIsolation: true, sandbox: true, nodeIntegration: false } })
+    const sv: SiteView = { view, siteId: site.id }
+    siteViews.set(site.id, sv)
+    win!.contentView.addChildView(view)
+    const wc = view.webContents
+    // Position it immediately
+    if (data) {
+      const [width, height] = win!.getContentSize()
+      const x = (state.sidebarVisible ? RAIL : 0) + (prefsOpen ? PANEL : 0)
+      view.setBounds({ x, y: BAR, width: Math.max(0, width - x), height: Math.max(0, height - BAR) })
+    }
+    // External links open in default browser unless same-origin
+    const siteOrigin = (() => { try { return new URL(site.url).origin } catch { return '' } })()
+    wc.setWindowOpenHandler(({ url: target }) => {
+      try { if (new URL(target).origin === siteOrigin) { void wc.loadURL(target).catch(() => {}); return { action: 'deny' } } } catch { /* ignore */ }
+      openExternal(target); return { action: 'deny' }
+    })
+    wc.on('will-navigate', (_event, target) => {
+      try { if (new URL(target).origin !== siteOrigin) { _event.preventDefault(); openExternal(target) } } catch { /* allow */ }
+    })
+    // Basic Auth
+    wc.on('login', (_event, _request, authInfo, callback) => {
+      _event.preventDefault()
+      const origin = authInfo.isProxy ? '' : ((() => { try { return new URL(wc.getURL() || site.url).origin } catch { return siteOrigin } })())
+      const stored = origin ? getCred(origin) : null
+      if (stored) { callback(stored.username, stored.password); return }
+      showAuthPrompt(win!, authInfo.realm || site.label, origin, (username, password, remember) => {
+        if (remember && origin) storeCred(origin, username, password)
+        callback(username, password)
+      }, () => callback('', ''))
+    })
+    void wc.loadURL(site.url).catch(() => {})
+    return sv
+  }
+  function showSite(id: string) {
+    const site = state.sites.find(s => s.id === id)
+    if (!site) return
+    currentSiteId = id
+    // Ensure site view exists
+    let sv = siteViews.get(id)
+    if (!sv) sv = createSiteView(site)
+    // Bring site view to front by re-adding it last
+    win!.contentView.removeChildView(sv.view)
+    win!.contentView.addChildView(sv.view)
+    // Hide Hermes view by moving it behind
+    win!.contentView.removeChildView(data!.view)
+    win!.contentView.addChildView(data!.view)
+    win!.contentView.removeChildView(sv.view)
+    win!.contentView.addChildView(sv.view)
+    sv.view.webContents.focus()
+    update()
+  }
+  function showHermes() {
+    if (!currentSiteId) return
+    currentSiteId = undefined
+    // Bring Hermes view to front
+    win!.contentView.removeChildView(data!.view)
+    win!.contentView.addChildView(data!.view)
+    data!.view.webContents.focus()
+    update()
+  }
+  function getActiveSiteId() { return currentSiteId }
+  const instance: MiraWindow = { win, data: data!, prefsOpen: () => prefsOpen, update, layout, applyCSS, command, navigate, select, closeTab, setWorkspace, tabMenu, online, retry, togglePrefs, openLink, showSite, showHermes, activeSiteId: getActiveSiteId }
   windows.add(instance)
   if (!lastActive) lastActive = instance
   return instance
 }
 function installMenu() {
   const item = (label: string, accelerator: string, name: string): MenuItemConstructorOptions => ({ label, accelerator, click: () => focused()?.command(name) })
+  const siteMenuItems: MenuItemConstructorOptions[] = state.sites.length
+    ? [{ type: 'separator' }, ...state.sites.map((site, i) => ({
+        label: site.label,
+        accelerator: i === 0 ? 'CommandOrControl+Alt+S' : undefined,
+        click: () => focused()?.command(`site:${site.id}`)
+      } as MenuItemConstructorOptions))]
+    : []
   const template: MenuItemConstructorOptions[] = [
     { label: app.name, submenu: [{ role: 'about' }, { type: 'separator' }, item('Preferences…', 'CommandOrControl+,', 'preferences'), { type: 'separator' }, { role: 'services' }, { type: 'separator' }, { role: 'hide' }, { role: 'hideOthers' }, { role: 'unhide' }, { type: 'separator' }, { role: 'quit' }] },
     { label: 'File', submenu: [{ id: 'new-window', label: 'New Window', accelerator: 'CommandOrControl+N', click: () => createMiraWindow(routeUrl(state.baseUrl), focused()?.win) }, item('New Chat Tab', 'CommandOrControl+T', 'new-tab'), item('Close Tab', 'CommandOrControl+W', 'close-tab')] },
     { label: 'Edit', submenu: [{ role: 'undo' }, { role: 'redo' }, { type: 'separator' }, { role: 'cut' }, { role: 'copy' }, { role: 'paste' }, { role: 'pasteAndMatchStyle' }, { role: 'selectAll' }] },
-    { label: 'View', submenu: [item('Reload', 'CommandOrControl+R', 'reload'), item('Hard Reload', 'CommandOrControl+Shift+R', 'hard-reload'), { type: 'separator' }, item('Zoom In', 'CommandOrControl+=', 'zoom-in'), item('Zoom Out', 'CommandOrControl+-', 'zoom-out'), item('Actual Size', 'CommandOrControl+0', 'zoom-reset'), { type: 'separator' }, item('Toggle Chats Sidebar', 'CommandOrControl+\\', 'toggle-chats'), item('Toggle Sidebar', 'CommandOrControl+Shift+S', 'toggle-sidebar'), item('Toggle Developer Tools', 'CommandOrControl+Alt+I', 'devtools'), { role: 'togglefullscreen' }] },
+    { label: 'View', submenu: [item('Reload', 'CommandOrControl+R', 'reload'), item('Hard Reload', 'CommandOrControl+Shift+R', 'hard-reload'), { type: 'separator' }, item('Zoom In', 'CommandOrControl+=', 'zoom-in'), item('Zoom Out', 'CommandOrControl+-', 'zoom-out'), item('Actual Size', 'CommandOrControl+0', 'zoom-reset'), { type: 'separator' }, item('Toggle Chats Sidebar', 'CommandOrControl+\\', 'toggle-chats'), item('Toggle Sidebar', 'CommandOrControl+Shift+S', 'toggle-sidebar'), item('Toggle Developer Tools', 'CommandOrControl+Alt+I', 'devtools'), { role: 'togglefullscreen' }, ...siteMenuItems] },
     { label: 'History', submenu: [item('Back', 'CommandOrControl+[', 'back'), item('Forward', 'CommandOrControl+]', 'forward')] },
     { label: 'Window', submenu: [item('Previous Tab', 'CommandOrControl+Shift+[', 'previous-tab'), item('Next Tab', 'CommandOrControl+Shift+]', 'next-tab'), item('Previous Tab (Control)', 'Control+Shift+Tab', 'previous-tab'), item('Next Tab (Control)', 'Control+Tab', 'next-tab'), { type: 'separator' }, ...Array.from({ length: 9 }, (_, i) => item(i === 8 ? 'Select Last Tab' : `Select Tab ${i + 1}`, `CommandOrControl+${i + 1}`, `tab-${i + 1}`)), { type: 'separator' }, { role: 'minimize' }, { role: 'zoom' }, { role: 'front' }] }
   ]
   Menu.setApplicationMenu(Menu.buildFromTemplate(template))
 }
-async function runSmoke(instance: MiraWindow, goOnline: () => void, offlineRequests: () => number, closeServer: () => void) {
+async function runSmoke(instance: MiraWindow, goOnline: () => void, offlineRequests: () => number, closeServer: () => void, sitePort: number) {
   const { win, data, command } = instance
   const waitFor = async (label: string, condition: () => boolean | Promise<boolean>) => {
     const deadline = Date.now() + 8000
@@ -670,11 +840,35 @@ async function runSmoke(instance: MiraWindow, goOnline: () => void, offlineReque
     await waitFor('notification count in snapshot', () => data.hermes.notificationCount === 3)
     await waitFor('notifications badge rendered', async () => await shellPage('document.querySelector("#notifications-btn .notif-badge")?.textContent === "3"'))
     await shellPage('document.querySelector("#notifications-btn").click()')
-    await waitFor('notification tray inside viewport', async () => await page(`(() => {
-      const r = document.querySelector('[data-slot=notification-tray]')?.getBoundingClientRect()
-      return r && r.width > 0 && r.height > 0 && r.left >= 0 && r.top >= 0 && r.right <= innerWidth && r.bottom <= innerHeight
-    })()`))
-    console.log('SMOKE PASS: workspace rail/discovery/filtering/shortcuts/reload, chat tabs, row gestures, rail navigation, kanban route, notifications bell, independent windows, offline retry')
+    await waitFor('notification tray inside viewport', async () => {
+      const result = await page(`(() => {
+        const r = document.querySelector('[data-slot=notification-tray]')?.getBoundingClientRect()
+        if (!r) return false
+        return !!(r.width > 0 && r.height > 0 && r.left >= 0 && r.top >= 0 && r.right <= innerWidth && r.bottom <= innerHeight)
+      })()`)
+      return !!result
+    })
+    // --- Sidebar sites smoke ---
+    // Add the smoke site now (after all layout-sensitive tests are done)
+    state.sites = [{ id: '__smoke_site__', label: 'Smoke Site', url: `http://127.0.0.1:${sitePort}/` }]
+    installMenu()
+    instance.update()
+    const bootNonceBeforeSite = await page('window.__bootNonce')
+    // Subscribe shell to track snapshots for site assertions (return null so structured clone succeeds)
+    await shellPage('window.mira.onState(s => { window.__lastSnap = s }); null')
+    instance.update()
+    await waitFor('shell snapshot with sites', async () => (await shellPage('window.__lastSnap?.sites?.length')) > 0)
+    // Activate site view via IPC action
+    await shellPage("window.mira.action('show-site', '__smoke_site__')")
+    await waitFor('site activeSiteId in snapshot', async () => (await shellPage('window.__lastSnap?.activeSiteId')) === '__smoke_site__')
+    // Verify site view is loaded
+    const sv = instance.activeSiteId()
+    assert(sv === '__smoke_site__', `Expected activeSiteId '__smoke_site__', got '${sv}'`)
+    // Return to Hermes
+    await shellPage("window.mira.action('show-hermes')")
+    await waitFor('hermes view restored', async () => !(await shellPage('window.__lastSnap?.activeSiteId')))
+    assert(await page('window.__bootNonce') === bootNonceBeforeSite, 'Site view switch reloaded the Hermes page')
+    console.log('SMOKE PASS: workspace rail/discovery/filtering/shortcuts/reload, chat tabs, row gestures, rail navigation, kanban route, notifications bell, independent windows, offline retry, sidebar sites')
     clearTimeout(timeout); closeServer(); app.exit(0)
   } catch (error) {
     console.error('SMOKE FAILED:', error)
@@ -685,8 +879,10 @@ async function runSmoke(instance: MiraWindow, goOnline: () => void, offlineReque
 
 app.whenReady().then(async () => {
   statePath = join(app.getPath('userData'), 'state.json'); state = loadState(statePath)
+  credPath = join(app.getPath('userData'), 'site-credentials.json'); loadCreds()
   let smokeServer: ReturnType<typeof createServer> | undefined
-  let smokeOffline = true, smokeOfflineRequests = 0
+  let smokeSiteServer: ReturnType<typeof createServer> | undefined
+  let smokeOffline = true, smokeOfflineRequests = 0, smokeSitePort = 0
   if (smoke) {
     process.on('uncaughtException', error => { console.error('SMOKE FAILED: uncaught exception', error); app.exit(1) })
     process.on('unhandledRejection', error => { console.error('SMOKE FAILED: unhandled rejection', error); app.exit(1) })
@@ -698,6 +894,23 @@ app.whenReady().then(async () => {
     const address = smokeServer.address()
     if (!address || typeof address === 'string') throw new Error('Could not start smoke server')
     state.baseUrl = `http://127.0.0.1:${address.port}`; state.tabs = [routeUrl(state.baseUrl)]; state.activeIndex = 0
+    // Second server for site smoke (with a Basic Auth protected route)
+    smokeSiteServer = createServer((request, response) => {
+      if (request.url === '/protected') {
+        const auth = request.headers['authorization']
+        if (!auth || !auth.startsWith('Basic ')) {
+          response.writeHead(401, { 'WWW-Authenticate': 'Basic realm="Smoke Site"', 'Content-Type': 'text/html' })
+          response.end('<html><body>Unauthorized</body></html>'); return
+        }
+      }
+      response.writeHead(200, { 'Content-Type': 'text/html' })
+      response.end('<html><body id="smoke-site">Smoke Site OK</body></html>')
+    })
+    await new Promise<void>((resolve, reject) => { smokeSiteServer!.once('error', reject); smokeSiteServer!.listen(0, '127.0.0.1', resolve) })
+    const siteAddress = smokeSiteServer.address()
+    if (!siteAddress || typeof siteAddress === 'string') throw new Error('Could not start smoke site server')
+    smokeSitePort = siteAddress.port
+    // Sites are added to state just before the site smoke assertions to avoid affecting layout tests
   }
   nativeTheme.themeSource = state.theme
   const allowed = new Set(['media', 'notifications', 'clipboard-read', 'clipboard-sanitized-write', 'fullscreen'])
@@ -715,6 +928,8 @@ app.whenReady().then(async () => {
     else if (action === 'tab-menu' && typeof payload === 'string') owner.tabMenu(payload)
     else if (action === 'hide-inner-nav' && typeof payload === 'boolean') { state.hideInnerNav = payload; for (const item of windows) { item.applyCSS(); item.update() } scheduleSave() }
     else if (action === 'online') owner.online()
+    else if (action === 'show-site' && typeof payload === 'string') owner.showSite(payload)
+    else if (action === 'show-hermes') owner.showHermes()
     else if (['new-tab', 'toggle-chats', 'notifications', 'back', 'forward', 'reload', 'preferences'].includes(action)) owner.command(action)
   })
   ipcMain.handle('shell:preferences', (event, value: unknown) => {
@@ -726,6 +941,7 @@ app.whenReady().then(async () => {
     if (typeof input.sidebarVisible !== 'boolean' || typeof input.hideInnerNav !== 'boolean' || !['system', 'light', 'dark'].includes(String(input.theme))) return 'Invalid preferences.'
     const old = state.baseUrl
     state.baseUrl = base; state.sidebarVisible = input.sidebarVisible; state.hideInnerNav = input.hideInnerNav; state.theme = input.theme as Theme
+    if (Array.isArray(input.sites)) { state.sites = sanitizeSites(input.sites); installMenu() }
     nativeTheme.themeSource = state.theme
     for (const item of windows) {
       const data = item.data
@@ -758,7 +974,7 @@ app.whenReady().then(async () => {
   ipcMain.on('tab:notification-click', event => { const owner = fromApp(event.sender); if (owner && sameOrigin(event.sender.getURL(), state.baseUrl)) { owner.win.show(); owner.win.focus(); owner.data.view.webContents.focus() } })
   nativeTheme.on('updated', () => { for (const item of windows) { item.win.setBackgroundColor(nativeTheme.shouldUseDarkColors ? '#252525' : '#f7f6f3'); item.update() } })
   installMenu(); const primary = createMiraWindow()
-  if (smoke) void runSmoke(primary, () => { smokeOffline = false }, () => smokeOfflineRequests, () => smokeServer?.close())
+  if (smoke) void runSmoke(primary, () => { smokeOffline = false }, () => smokeOfflineRequests, () => { smokeServer?.close(); smokeSiteServer?.close() }, smokeSitePort)
 }).catch(error => { console.error('Startup failed:', error); app.exit(1) })
 app.on('before-quit', () => { quitting = true; clearTimeout(saveTimer); persist() })
 app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit() })

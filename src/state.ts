@@ -4,6 +4,7 @@ import { DEFAULT_BASE_URL, normalizeBaseUrl, routeUrl } from './routes'
 import { normalizeWorkspaceFilter, type WorkspaceFilter } from './workspaces'
 
 export type Theme = 'system' | 'light' | 'dark'
+export interface Site { id: string; label: string; url: string }
 export interface State {
   stateVersion: 2
   baseUrl: string
@@ -14,9 +15,37 @@ export interface State {
   tabs: string[]
   activeIndex: number
   bounds?: { x?: number; y?: number; width: number; height: number }
+  sites: Site[]
 }
 export function defaultState(): State {
-  return { stateVersion: 2, baseUrl: DEFAULT_BASE_URL, sidebarVisible: true, hideInnerNav: true, theme: 'system', workspaceFilter: 'all', tabs: [routeUrl(DEFAULT_BASE_URL)], activeIndex: 0 }
+  return { stateVersion: 2, baseUrl: DEFAULT_BASE_URL, sidebarVisible: true, hideInnerNav: true, theme: 'system', workspaceFilter: 'all', tabs: [routeUrl(DEFAULT_BASE_URL)], activeIndex: 0, sites: [] }
+}
+export function sanitizeSite(value: unknown): Site | null {
+  if (!value || typeof value !== 'object') return null
+  const s = value as Record<string, unknown>
+  if (typeof s.id !== 'string' || !s.id.trim()) return null
+  if (typeof s.label !== 'string') return null
+  if (typeof s.url !== 'string') return null
+  try {
+    const u = new URL(s.url)
+    if (!['http:', 'https:'].includes(u.protocol)) return null
+    if (u.username || u.password) return null
+  } catch { return null }
+  const label = s.label.trim().slice(0, 64)
+  return { id: s.id.trim(), label, url: new URL(s.url).toString() }
+}
+export function sanitizeSites(value: unknown): Site[] {
+  if (!Array.isArray(value)) return []
+  const seen = new Set<string>()
+  const result: Site[] = []
+  for (const item of value) {
+    const site = sanitizeSite(item)
+    if (!site || seen.has(site.id)) continue
+    seen.add(site.id)
+    result.push(site)
+    if (result.length >= 12) break
+  }
+  return result
 }
 export function sanitizeState(value: unknown): State {
   const defaults = defaultState()
@@ -42,7 +71,8 @@ export function sanitizeState(value: unknown): State {
     hideInnerNav: input.stateVersion === 2 && typeof input.hideInnerNav === 'boolean' ? input.hideInnerNav : true,
     theme: input.theme === 'light' || input.theme === 'dark' ? input.theme : 'system',
     workspaceFilter: normalizeWorkspaceFilter(input.workspaceFilter),
-    tabs: tabs.length ? tabs : [routeUrl(baseUrl)], activeIndex, bounds
+    tabs: tabs.length ? tabs : [routeUrl(baseUrl)], activeIndex, bounds,
+    sites: sanitizeSites(input.sites)
   }
 }
 export function loadState(path: string): State {

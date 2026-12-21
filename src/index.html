@@ -23,6 +23,8 @@
   </header>
   <aside id="rail" aria-label="Hermes navigation">
     <button id="brand" class="brand" title="Chats" aria-label="Chats"></button>
+    <div id="sites-rail" class="sites-rail" aria-label="Sidebar sites" hidden></div>
+    <div id="sites-divider" class="rail-divider" hidden></div>
     <div id="workspace-rail" class="workspace-rail" aria-label="Workspaces" hidden></div>
     <div id="workspace-divider" class="rail-divider" hidden></div>
     <nav id="navigation"></nav>
@@ -45,6 +47,15 @@
       <div class="divider"></div>
       <label class="field-label" for="theme">Appearance</label>
       <select id="theme"><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select>
+      <div class="divider"></div>
+      <h2 class="pref-section-title">Sidebar sites</h2>
+      <p class="hint">Add sites to show as quick-access buttons in the left rail (max 12). Changes are saved with the form.</p>
+      <div id="sites-list" class="sites-list"></div>
+      <div class="sites-add-row">
+        <input id="sites-new-label" type="text" placeholder="Label" maxlength="64">
+        <input id="sites-new-url" type="url" placeholder="https://dashboard.example.com">
+        <button id="sites-add" type="button" class="primary sites-add-btn">Add</button>
+      </div>
       <p id="form-error" role="alert"></p>
       <button type="submit" class="primary">Save preferences</button>
     </form>

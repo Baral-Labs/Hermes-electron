@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { defaultState, loadState, sanitizeState, saveState } from '../src/state'
+import { defaultState, loadState, sanitizeState, sanitizeSite, sanitizeSites, saveState } from '../src/state'
 
 describe('state persistence', () => {
   it('round-trips state and handles missing or corrupt data', () => {
@@ -41,5 +41,60 @@ describe('state persistence', () => {
     for (const workspaceFilter of ['', 'profile:', 'profile:   ', 'unknown', 123, null, `profile:${'x'.repeat(193)}`]) {
       expect(sanitizeState({ workspaceFilter }).workspaceFilter).toBe('all')
     }
+  })
+})
+
+describe('sanitizeSite', () => {
+  it('accepts valid http and https sites', () => {
+    expect(sanitizeSite({ id: 'a', label: 'Dashboard', url: 'https://dashboard.example.com' }))
+      .toEqual({ id: 'a', label: 'Dashboard', url: 'https://dashboard.example.com/' })
+    expect(sanitizeSite({ id: 'b', label: 'Local', url: 'http://127.0.0.1:8080/' }))
+      .toMatchObject({ id: 'b', label: 'Local' })
+  })
+  it('rejects non-http protocols', () => {
+    expect(sanitizeSite({ id: 'c', label: 'Bad', url: 'ftp://example.com' })).toBeNull()
+    expect(sanitizeSite({ id: 'd', label: 'Bad', url: 'javascript:alert(1)' })).toBeNull()
+    expect(sanitizeSite({ id: 'e', label: 'Bad', url: 'file:///etc/passwd' })).toBeNull()
+  })
+  it('rejects URLs with credentials', () => {
+    expect(sanitizeSite({ id: 'f', label: 'Cred', url: 'https://user:pass@example.com' })).toBeNull()
+  })
+  it('rejects invalid input', () => {
+    expect(sanitizeSite(null)).toBeNull()
+    expect(sanitizeSite({ id: '', label: 'x', url: 'https://example.com' })).toBeNull()
+    expect(sanitizeSite({ id: 'x', label: 123, url: 'https://example.com' })).toBeNull()
+    expect(sanitizeSite({ id: 'x', label: 'x', url: 'not-a-url' })).toBeNull()
+  })
+  it('trims labels and caps at 64 chars', () => {
+    const long = 'A'.repeat(80)
+    const result = sanitizeSite({ id: 'g', label: `  ${long}  `, url: 'https://example.com' })
+    expect(result?.label.length).toBe(64)
+    expect(result?.label.startsWith('A')).toBe(true)
+  })
+})
+
+describe('sanitizeSites', () => {
+  it('returns empty array for non-array input', () => {
+    expect(sanitizeSites(null)).toEqual([])
+    expect(sanitizeSites('string')).toEqual([])
+    expect(sanitizeSites({})).toEqual([])
+  })
+  it('filters invalid entries and deduplicates by id', () => {
+    const sites = sanitizeSites([
+      { id: 'a', label: 'A', url: 'https://a.example.com' },
+      { id: 'a', label: 'A dup', url: 'https://a2.example.com' },
+      { id: 'b', label: 'Bad proto', url: 'ftp://b.example.com' },
+      { id: 'c', label: 'C', url: 'https://c.example.com' },
+    ])
+    expect(sites.map(s => s.id)).toEqual(['a', 'c'])
+  })
+  it('caps at 12 entries', () => {
+    const many = Array.from({ length: 20 }, (_, i) => ({ id: `s${i}`, label: `S${i}`, url: `https://s${i}.example.com` }))
+    expect(sanitizeSites(many)).toHaveLength(12)
+  })
+  it('round-trips through sanitizeState', () => {
+    const sites = [{ id: 'x', label: 'X', url: 'https://x.example.com/' }]
+    expect(sanitizeState({ sites }).sites).toEqual(sites)
+    expect(sanitizeState({}).sites).toEqual([])
   })
 })

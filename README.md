@@ -43,9 +43,24 @@ Cookies and web storage persist across restarts. The server URL, window bounds, 
 | ⌘R / ⌘⇧R | Reload / hard reload |
 | ⌘= / ⌘- / ⌘0 | Zoom in / out / reset |
 | ⌘⇧S / ⌘, | Toggle sidebar / shell preferences |
+| ⌘⌥S | Cycle through sidebar sites |
 | ⌘⌥I | Developer tools for the active tab |
 
 **⌘K** is left untouched for Hermes's own command palette.
+
+## Sidebar sites
+
+Add any HTTP/HTTPS site as a quick-access button in the left rail, above the workspace filter buttons.
+
+1. Open **Shell Preferences** (⌘,).
+2. Scroll to **Sidebar sites**, enter a label and URL (e.g. `Dashboard` / `https://dashboard.example.com`), and click **Add**.
+3. Reorder with the ↑/↓ buttons, remove with ×, then click **Save preferences**.
+
+Each site gets its own persistent `WebContentsView` (partition `persist:mira-sites`). Clicking its rail button shows it in place of the Hermes view; clicking any Hermes rail item, tab, or pressing ⌘T switches back — with zero page reloads on either side.
+
+Sites behind HTTP Basic Auth show a password prompt when first loaded. You can opt to remember the credentials; they are stored encrypted using Electron's `safeStorage` in `site-credentials.json` under the app's userData folder.
+
+**⌘⌥S** cycles through your sites. Each site also appears in **View > [label]** in the menu bar.
 
 ## Build from source
 

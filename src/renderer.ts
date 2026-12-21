@@ -1,5 +1,5 @@
 import { ROUTES, matchRoute } from './routes'
-import type { ShellSnapshot } from './types'
+import type { ShellSnapshot, Site } from './types'
 
 // ── Icon colors ────────────────────────────────────────────────────────────
 // Each route/action maps to a CSS custom property set on the button via data-icon-color.
@@ -55,6 +55,56 @@ const action = (name: string, value?: unknown) => window.mira.action(name, value
 let last: ShellSnapshot | undefined
 let prefsWereOpen = false
 let workspaceContents = ''
+let sitesContents = ''
+
+function renderSites(state: ShellSnapshot) {
+  const sites = state.sites ?? []
+  const activeSiteId = state.activeSiteId
+  const rail = byId('sites-rail')
+  const divider = byId('sites-divider')
+  const key = JSON.stringify(sites.map(s => [s.id, s.label, s.url]))
+  if (key !== sitesContents) {
+    sitesContents = key
+    rail.replaceChildren()
+    for (const site of sites) {
+      const btn = document.createElement('button')
+      btn.type = 'button'
+      btn.className = 'site-button'
+      btn.dataset.siteId = site.id
+      btn.title = site.label
+      btn.setAttribute('aria-label', site.label)
+      btn.onclick = () => action('show-site', site.id)
+      // Favicon image with fallback to initial
+      const img = document.createElement('img')
+      img.className = 'site-favicon'
+      img.alt = ''
+      try {
+        const origin = new URL(site.url).origin
+        img.src = `${origin}/favicon.ico`
+      } catch { img.style.display = 'none' }
+      const initial = document.createElement('span')
+      initial.className = 'site-initial'
+      initial.textContent = (site.label.trim()[0] ?? '?').toUpperCase()
+      img.onerror = () => { img.style.display = 'none'; initial.style.display = '' }
+      img.onload = () => { initial.style.display = 'none' }
+      btn.append(img, initial)
+      rail.append(btn)
+    }
+  }
+  rail.hidden = sites.length === 0
+  divider.hidden = sites.length === 0
+  rail.querySelectorAll<HTMLButtonElement>('[data-site-id]').forEach(btn => {
+    const selected = btn.dataset.siteId === activeSiteId
+    btn.classList.toggle('active', selected)
+    btn.setAttribute('aria-pressed', String(selected))
+  })
+  // When a Hermes nav action fires, switch back from site view
+  if (!activeSiteId) {
+    document.querySelectorAll<HTMLButtonElement>('.rail-button[data-route], .workspace-button, #brand, #new-tab').forEach(el => {
+      (el as HTMLElement).onclick = (el as any).__origOnclick ?? (el as HTMLElement).onclick
+    })
+  }
+}
 
 for (const name of ['toggle-chats', 'back', 'forward', 'reload'] as const) { byId(name).innerHTML = svg(name); byId(name).onclick = () => action(name) }
 byId('new-tab').innerHTML = svg('plus')
@@ -172,6 +222,7 @@ function render(state: ShellSnapshot) {
   document.body.classList.toggle('non-mac', state.platform !== 'darwin')
   document.body.classList.toggle('no-sidebar', !state.sidebarVisible)
   byId('rail').hidden = !state.sidebarVisible
+  renderSites(state)
   renderWorkspaces(state)
   byId('preferences-panel').hidden = !state.prefsOpen
   if (state.prefsOpen && !wasOpen) {
@@ -180,6 +231,7 @@ function render(state: ShellSnapshot) {
     byId<HTMLInputElement>('hide-inner-nav').checked = state.hideInnerNav
     byId<HTMLSelectElement>('theme').value = state.theme
     byId('form-error').textContent = ''
+    renderSitePrefs(state.sites ?? [])
   }
   const active = state.tabs.find(tab => tab.active)
   const activeRoute = active ? matchRoute(active.url).path : '/'
@@ -237,6 +289,65 @@ function render(state: ShellSnapshot) {
   blank.title = 'Double-click to open a new tab'
   tabs.append(blank)
 }
+let pendingSites: Site[] = []
+
+function renderSitePrefs(sites: Site[]) {
+  pendingSites = sites.map(s => ({ ...s }))
+  const list = byId('sites-list')
+  list.replaceChildren()
+  pendingSites.forEach((site, idx) => {
+    const row = document.createElement('div')
+    row.className = 'site-row'
+    row.dataset.idx = String(idx)
+    const labelInput = document.createElement('input')
+    labelInput.type = 'text'
+    labelInput.className = 'site-label-input'
+    labelInput.value = site.label
+    labelInput.placeholder = 'Label'
+    labelInput.oninput = () => { pendingSites[idx].label = labelInput.value }
+    const urlInput = document.createElement('input')
+    urlInput.type = 'url'
+    urlInput.className = 'site-url-input'
+    urlInput.value = site.url
+    urlInput.placeholder = 'https://…'
+    urlInput.oninput = () => { pendingSites[idx].url = urlInput.value }
+    const upBtn = document.createElement('button')
+    upBtn.type = 'button'
+    upBtn.className = 'site-move-btn'
+    upBtn.title = 'Move up'
+    upBtn.textContent = '↑'
+    upBtn.disabled = idx === 0
+    upBtn.onclick = () => { if (idx > 0) { [pendingSites[idx - 1], pendingSites[idx]] = [pendingSites[idx], pendingSites[idx - 1]]; renderSitePrefs(pendingSites) } }
+    const downBtn = document.createElement('button')
+    downBtn.type = 'button'
+    downBtn.className = 'site-move-btn'
+    downBtn.title = 'Move down'
+    downBtn.textContent = '↓'
+    downBtn.disabled = idx === pendingSites.length - 1
+    downBtn.onclick = () => { if (idx < pendingSites.length - 1) { [pendingSites[idx], pendingSites[idx + 1]] = [pendingSites[idx + 1], pendingSites[idx]]; renderSitePrefs(pendingSites) } }
+    const removeBtn = document.createElement('button')
+    removeBtn.type = 'button'
+    removeBtn.className = 'site-remove-btn'
+    removeBtn.title = 'Remove'
+    removeBtn.textContent = '×'
+    removeBtn.onclick = () => { pendingSites.splice(idx, 1); renderSitePrefs(pendingSites) }
+    row.append(labelInput, urlInput, upBtn, downBtn, removeBtn)
+    list.append(row)
+  })
+}
+
+byId('sites-add').onclick = () => {
+  const label = byId<HTMLInputElement>('sites-new-label').value.trim()
+  const url = byId<HTMLInputElement>('sites-new-url').value.trim()
+  if (!label || !url) return
+  try { const u = new URL(url); if (!['http:', 'https:'].includes(u.protocol)) return } catch { return }
+  const id = `site-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`
+  pendingSites.push({ id, label, url })
+  byId<HTMLInputElement>('sites-new-label').value = ''
+  byId<HTMLInputElement>('sites-new-url').value = ''
+  renderSitePrefs(pendingSites)
+}
+
 window.mira.onState(render)
 byId<HTMLInputElement>('hide-inner-nav').onchange = event => action('hide-inner-nav', (event.target as HTMLInputElement).checked)
 byId<HTMLFormElement>('preferences-form').onsubmit = async event => {
@@ -245,7 +356,8 @@ byId<HTMLFormElement>('preferences-form').onsubmit = async event => {
     baseUrl: byId<HTMLInputElement>('base-url').value,
     sidebarVisible: byId<HTMLInputElement>('sidebar-visible').checked,
     hideInnerNav: byId<HTMLInputElement>('hide-inner-nav').checked,
-    theme: byId<HTMLSelectElement>('theme').value as 'system' | 'light' | 'dark'
+    theme: byId<HTMLSelectElement>('theme').value as 'system' | 'light' | 'dark',
+    sites: pendingSites
   })
   if (error) byId('form-error').textContent = error
 }
