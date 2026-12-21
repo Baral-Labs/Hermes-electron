@@ -1,6 +1,7 @@
 export const DEFAULT_BASE_URL = 'http://127.0.0.1:9119'
 export const ROUTES = [
   { path: '/', label: 'Chats', shortcut: '⌘T' },
+  { path: '/kanban', label: 'Kanban', shortcut: '' },
   { path: '/profiles', label: 'Agents', shortcut: '' },
   { path: '/connections', label: 'Connections', shortcut: '' },
   { path: '/capabilities', label: 'Hermes Market', shortcut: '' },

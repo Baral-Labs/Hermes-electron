@@ -30,6 +30,8 @@ byId('brand').innerHTML = svg('brand')
 byId('preferences').innerHTML = svg('gear')
 byId('preferences').onclick = () => action('preferences')
 byId('close-preferences').onclick = () => action('preferences')
+byId('notifications-btn').innerHTML = svg('notifications')
+byId('notifications-btn').onclick = () => action('notifications')
 
 function navigate(event: MouseEvent, route: string) {
   if (event.type === 'auxclick' && event.button !== 1) return
@@ -141,6 +143,15 @@ function render(state: ShellSnapshot) {
     button.classList.toggle('active', selected)
     if (selected) button.setAttribute('aria-current', 'page'); else button.removeAttribute('aria-current')
   })
+  const notifCount = state.notificationCount ?? 0
+  const notifBtn = byId('notifications-btn')
+  notifBtn.setAttribute('aria-label', notifCount > 0 ? `Notifications (${notifCount} unread)` : 'Notifications')
+  notifBtn.title = notifCount > 0 ? `Notifications (${notifCount} unread)` : 'Notifications'
+  const existingBadge = notifBtn.querySelector('.notif-badge')
+  if (notifCount > 0) {
+    if (!existingBadge) { const b = document.createElement('span'); b.className = 'notif-badge'; notifBtn.append(b) }
+    notifBtn.querySelector('.notif-badge')!.textContent = String(notifCount)
+  } else { existingBadge?.remove() }
   byId<HTMLButtonElement>('back').disabled = !active?.canGoBack
   byId<HTMLButtonElement>('forward').disabled = !active?.canGoForward
   const tabs = byId('tabs')

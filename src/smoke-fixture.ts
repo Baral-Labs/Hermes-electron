@@ -4,7 +4,7 @@ export const smokeFixture = `<!doctype html>
 <title>Hermes</title>
 <style>[data-zone-tabstrip], [data-slot="portal-session-tab"] { height: 36px; border: 1px solid; } [data-window-drag-handle] { height: 38px }</style>
 <div data-slot="global-nav" class="portal-rail portal-global-nav">
-  <button data-nav-spot="chat">Chats</button><button data-nav-spot="profiles">Agents</button><button data-nav-spot="capabilities" aria-label="Connections">Connections</button><button aria-label="Hermes Market">Hermes Market</button><button data-nav-spot="artifacts">Library</button><button data-nav-spot="cron">Routines</button>
+  <button data-nav-spot="chat">Chats</button><button data-nav-spot="profiles">Agents</button><button data-nav-spot="capabilities" aria-label="Connections">Connections</button><button aria-label="Hermes Market">Hermes Market</button><button data-nav-spot="artifacts">Library</button><button data-nav-spot="cron">Routines</button><button data-nav-spot="kanban">Kanban</button><button data-nav-spot="notifications" aria-label="Notifications, 3 unread"><span data-slot="rail-alert" data-tone="news"></span><span data-slot="nav-unread-count">3</span></button>
 </div>
 <aside><div data-session-key="42"><a href="#/chat/42" data-slot="row-button">m365 proxy<span> conversation</span></a><button aria-label="Actions">⋯</button></div><div data-session-key="99"><a href="#/chat/99" data-slot="row-button">Another chat</a></div></aside>
 <div id="workspace-fixture">
@@ -78,12 +78,13 @@ document.querySelectorAll('[data-session-key]').forEach(row => {
   };
   button.addEventListener('click', open); button.addEventListener('auxclick', e => { if (e.button === 1) open(e); });
 });
-const paths = {chat:'/', profiles:'/profiles', capabilities:'/connections', artifacts:'/artifacts', cron:'/cron'};
+const paths = {chat:'/', profiles:'/profiles', capabilities:'/connections', artifacts:'/artifacts', cron:'/cron', kanban:'/kanban'};
 document.querySelectorAll('[data-nav-spot]').forEach(button => button.addEventListener('click', () => {
   const spot = button.dataset.navSpot;
   window.navClicks.push(spot);
+  if (spot === 'notifications') { window.notifTrayOpen = (window.notifTrayOpen || 0) + 1; return; }
   if (spot === 'chat' && onChat && location.hash === '#/') { chats.click(); return; }
-  location.hash = '#' + paths[spot]; onChat = spot === 'chat'; if (onChat) setTimeout(render, 40); else render();
+  if (paths[spot]) { location.hash = '#' + paths[spot]; onChat = spot === 'chat'; if (onChat) setTimeout(render, 40); else render(); }
 }));
 document.querySelector('[aria-label="Hermes Market"]').addEventListener('click', () => { window.navClicks.push('market'); location.hash = '#/capabilities'; onChat = false; render(); });
 window.addEventListener('keydown', e => {

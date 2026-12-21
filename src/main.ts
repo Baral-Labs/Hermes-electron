@@ -57,6 +57,7 @@ function isHermesSnapshot(value: unknown): value is HermesSnapshot {
   if (!value || typeof value !== 'object') return false
   const input = value as Record<string, unknown>
   if (input.chatsOpen !== undefined && typeof input.chatsOpen !== 'boolean') return false
+  if (input.notificationCount !== undefined && typeof input.notificationCount !== 'number') return false
   if (!Array.isArray(input.tabs) || typeof input.title !== 'string' || typeof input.hash !== 'string' || (input.singleTitle !== undefined && typeof input.singleTitle !== 'string') || !Array.isArray(input.profiles) || typeof input.hasPinned !== 'boolean') return false
   return input.tabs.every(tab => tab && typeof tab === 'object' && typeof tab.id === 'string' && typeof tab.title === 'string' && typeof tab.active === 'boolean' && typeof tab.closeable === 'boolean' && typeof tab.pinned === 'boolean') &&
     input.profiles.every(profile => profile && typeof profile === 'object' && typeof profile.id === 'string' && typeof profile.label === 'string' && typeof profile.gateway === 'string' && typeof profile.working === 'boolean' && typeof profile.active === 'boolean')
@@ -101,7 +102,8 @@ function snapshot(): ShellSnapshot {
     tabs,
     profiles, hasPinned, workspaceFilter: resolveWorkspaceFilter(state.workspaceFilter, profiles, hasPinned),
     sidebarVisible: state.sidebarVisible, chatsOpen: data?.hermes.chatsOpen, prefsOpen, hideInnerNav: state.hideInnerNav,
-    theme: state.theme, dark: nativeTheme.shouldUseDarkColors, baseUrl: state.baseUrl, platform: process.platform
+    theme: state.theme, dark: nativeTheme.shouldUseDarkColors, baseUrl: state.baseUrl, platform: process.platform,
+    notificationCount: data?.hermes.notificationCount
   }
 }
 function update() { if (win && !win.isDestroyed() && !win.webContents.isDestroyed()) win.webContents.send('shell:state', snapshot()) }
@@ -412,7 +414,7 @@ async function runSmoke(instance: MiraWindow, goOnline: () => void, offlineReque
     await waitFor('pinned restored to rail', async () => await shellPage('!!document.querySelector(\'[data-workspace="pinned"]\')'))
     await page(`(() => { const section = document.querySelector('[data-slot="agent-section"]'); for (let i = 0; i < 16; i++) { const group = document.createElement('div'); group.dataset.slot = 'agent-group'; group.setAttribute('aria-label', 'extra ' + i); section.append(group); } })()`)
     const originalSize = win.getSize()
-    win.setSize(760, 500)
+    win.setSize(760, 548)
     await waitFor('scrollable workspace rail', async () => await shellPage(`(() => { const rail = document.querySelector('#workspace-rail'), bottom = document.querySelector('.rail-bottom'), outer = document.querySelector('#rail'); return rail.querySelectorAll('button').length === 20 && rail.scrollHeight > rail.clientHeight && bottom.getBoundingClientRect().bottom <= outer.getBoundingClientRect().bottom && rail.querySelector('[data-workspace="profile:extra 6"]').title === 'extra 6 (⌘⌥9)' && rail.querySelector('[data-workspace="profile:extra 7"]').title === 'extra 7' })()`))
     win.setSize(originalSize[0], originalSize[1])
     await page('document.querySelectorAll(\'[aria-label^="extra "]\').forEach(el => el.remove())')
@@ -654,7 +656,21 @@ async function runSmoke(instance: MiraWindow, goOnline: () => void, offlineReque
     goOnline(); await page('window.dispatchEvent(new Event("online"))')
     await waitFor('online retry', () => !data?.failedUrl && wc.getURL().includes('/offline/') && !wc.isLoading())
     assert(offlineRequests() >= 2, 'The failed page was not retried')
-    console.log('SMOKE PASS: workspace rail/discovery/filtering/shortcuts/reload, chat tabs, row gestures, rail navigation, independent windows, offline retry')
+    // Kanban: navigating to /kanban clicks the kanban nav spot and sets the hash (capture fresh nonce after the offline reload)
+    const kanbanNonce = await page('window.__bootNonce')
+    await shellPage('document.querySelector(\'[data-route="/kanban"]\').click()')
+    await waitFor('kanban route', async () => data.url.endsWith('#/kanban') && await page('window.navClicks.at(-1) === "kanban" && location.hash === "#/kanban"') && await shellPage('document.querySelector(\'[data-route="/kanban"]\').classList.contains("active")'))
+    assert(await page('window.__bootNonce') === kanbanNonce, 'Kanban navigation reloaded the page')
+    // Navigate back to chat for notification assertions
+    await page('location.hash = "#/"')
+    await waitFor('back to chat after kanban', async () => await page('location.hash === "#/"'))
+    // Notifications: unread count flows from fixture into shell snapshot and badge
+    await waitFor('notification count in snapshot', () => data.hermes.notificationCount === 3)
+    await waitFor('notifications badge rendered', async () => await shellPage('document.querySelector("#notifications-btn .notif-badge")?.textContent === "3"'))
+    const notifClicksBefore = await page('window.notifTrayOpen || 0')
+    await shellPage('document.querySelector("#notifications-btn").click()')
+    await waitFor('notifications bell clicked', async () => await page('(window.notifTrayOpen || 0)') > notifClicksBefore)
+    console.log('SMOKE PASS: workspace rail/discovery/filtering/shortcuts/reload, chat tabs, row gestures, rail navigation, kanban route, notifications bell, independent windows, offline retry')
     clearTimeout(timeout); closeServer(); app.exit(0)
   } catch (error) {
     console.error('SMOKE FAILED:', error)
@@ -695,6 +711,7 @@ app.whenReady().then(async () => {
     else if (action === 'tab-menu' && typeof payload === 'string') owner.tabMenu(payload)
     else if (action === 'hide-inner-nav' && typeof payload === 'boolean') { state.hideInnerNav = payload; for (const item of windows) { item.applyCSS(); item.update() } scheduleSave() }
     else if (action === 'online') owner.online()
+    else if (action === 'notifications') owner.data.view.webContents.send('tab:command', 'notifications')
     else if (['new-tab', 'toggle-chats', 'back', 'forward', 'reload', 'preferences'].includes(action)) owner.command(action)
   })
   ipcMain.handle('shell:preferences', (event, value: unknown) => {
@@ -726,6 +743,10 @@ app.whenReady().then(async () => {
       if (hasNew || switched) clearPendingNewTab(owner.data)
     }
     owner.data.hermes = value; owner.update()
+    if (process.platform === 'darwin' && app.dock && !smoke) {
+      const count = Math.max(0, ...[...windows].map(w => w.data.hermes.notificationCount ?? 0))
+      app.dock.setBadge(count > 0 ? String(count) : '')
+    }
   })
   ipcMain.on('tab:open-link', (event, url: unknown) => { if (typeof url === 'string') fromApp(event.sender)?.openLink(url) })
   ipcMain.on('tab:retry', event => { const owner = fromApp(event.sender); if (owner?.data.failedUrl && event.sender.getURL().startsWith('file:')) owner.retry() })

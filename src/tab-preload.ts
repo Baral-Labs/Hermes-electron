@@ -117,7 +117,14 @@ function scan() {
       closeable: el.hasAttribute('data-closeable'), pinned: el.hasAttribute('data-pinned-tab')
     })).filter(tab => tab.id) : [],
     title: document.title, singleTitle, hash: location.hash, chatsOpen: chatsOpen(),
-    profiles, hasPinned: !!document.querySelector('[data-slot="pinned-section"]')
+    profiles, hasPinned: !!document.querySelector('[data-slot="pinned-section"]'),
+    notificationCount: (() => {
+      const bell = document.querySelector<HTMLElement>('[data-nav-spot="notifications"]')
+      if (!bell) return 0
+      const count = bell.querySelector('[data-slot="nav-unread-count"]')?.textContent?.trim()
+      if (count) { const n = parseInt(count, 10); return Number.isFinite(n) ? n : 1 }
+      return bell.querySelector('[data-slot="rail-alert"]') ? 1 : 0
+    })()
   }
   const serialized = JSON.stringify(snapshot)
   if (serialized !== lastSnapshot) { lastSnapshot = serialized; ipcRenderer.send('tab:hermes-tabs', snapshot) }
@@ -241,14 +248,18 @@ ipcRenderer.on('tab:command', (_event, action: string, value?: string, restore?:
     toggleChats()
   } else if (action === 'navigate' && value) {
     if (value === '/' && isOnChatRoute()) return showChats()
-    const spots: Record<string, string> = { '/': 'chat', '/profiles': 'profiles', '/connections': 'capabilities', '/artifacts': 'artifacts', '/cron': 'cron' }
+    const spots: Record<string, string> = { '/': 'chat', '/profiles': 'profiles', '/connections': 'capabilities', '/artifacts': 'artifacts', '/cron': 'cron', '/kanban': 'kanban' }
     const spot = spots[value]
     const nav = document.querySelector('[data-slot="global-nav"]')
     const button = value === '/capabilities'
       ? Array.from(nav?.querySelectorAll<HTMLButtonElement>('button') || []).find(el => /hermes market/i.test(el.getAttribute('aria-label') || '') || /hermes market/i.test(el.textContent?.trim() || ''))
       : (spot && nav?.querySelector<HTMLElement>(`[data-nav-spot="${spot}"]`)) || (value === '/connections' ? nav?.querySelector<HTMLElement>('button[aria-label="Connections"]') : null)
+        || (value === '/kanban' ? Array.from(nav?.querySelectorAll<HTMLButtonElement>('button') || []).find(el => /kanban/i.test(el.getAttribute('aria-label') || '') || /kanban/i.test(el.textContent?.trim() || '')) : null)
     if (button) button.click()
     else location.hash = `#${value}`
+  } else if (action === 'notifications') {
+    const bell = document.querySelector<HTMLElement>('[data-nav-spot="notifications"] button, [data-nav-spot="notifications"]')
+    if (bell) bell.click()
   }
 })
 // Let Hermes handle ordinary clicks; turn a double-click into its native Cmd+Click gesture.
