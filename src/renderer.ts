@@ -1,22 +1,55 @@
 import { ROUTES, matchRoute } from './routes'
 import type { ShellSnapshot } from './types'
 
-const icons: Record<string, string> = {
-  'toggle-chats': '<rect x="2" y="4" width="20" height="16" rx="3"/><path d="M9 4v16"/><path stroke-width="1.4" d="M5 8h1M5 11h1M5 14h1"/>',
-  brand: '<path d="M3 16 6.5 6l5.5 6 5.5-6L21 16"/><path d="M6.5 6 12 18l5.5-12"/>',
-  back: '<path d="m14 5-7 7 7 7"/>', forward: '<path d="m10 5 7 7-7 7"/>', reload: '<path d="M20 7v5h-5"/><path d="M19 12a7 7 0 1 1-2-5l3 5"/>', plus: '<path d="M12 5v14M5 12h14"/>',
-  '/': '<path d="M4 5h16v11H9l-5 3V5Z"/><path d="M8 9h8M8 12h6"/>',
-  '/profiles': '<circle cx="12" cy="8" r="3"/><path d="M5 20v-1a7 7 0 0 1 14 0v1H5Z"/>',
-  '/capabilities': '<path d="M9 3v6M15 3v6M7 9h10v3a5 5 0 0 1-5 5v4M17 9h2M5 9h2"/>',
-  '/connections': '<circle cx="9" cy="12" r="6"/><circle cx="15" cy="12" r="6"/>',
-  '/artifacts': '<path d="M4 5h16v14H4zM4 9h16M8 5v14"/>',
-  '/cron': '<circle cx="12" cy="12" r="8"/><path d="M12 7v5l3 2M8 3h8"/>',
-  '/settings': '<path d="M4 7h16M4 17h16"/><circle cx="9" cy="7" r="2"/><circle cx="15" cy="17" r="2"/>',
-  pin: '<path d="M12 17v5M5 17h14v-2l-3.5-3.5V6l1-1V3h-9v2l1 1v5.5L5 15v2Z"/>',
-  grid: '<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/>',
-  gear: '<circle cx="12" cy="12" r="3"/><path d="M19 12a7 7 0 0 0-.1-1l1.5-1.2-1.5-2.6-1.8.6a7 7 0 0 0-1.7-1L15 5h-3l-.5 1.8a7 7 0 0 0-1.7 1L8 7.2 6.5 9.8 8 11a7 7 0 0 0 0 2l-1.5 1.2L8 16.8l1.8-.6a7 7 0 0 0 1.7 1L12 19h3l.4-1.8a7 7 0 0 0 1.7-1l1.8.6 1.5-2.6-1.5-1.2a7 7 0 0 0 .1-1Z"/>'
+// ── Icon colors ────────────────────────────────────────────────────────────
+// Each route/action maps to a CSS custom property set on the button via data-icon-color.
+// The SVGs use currentColor; the button's color is set to var(--icon-color).
+const ICON_COLORS: Record<string, string> = {
+  '/':              '#0a84ff',
+  '/kanban':        '#5e5ce6',
+  '/profiles':      '#30b0c7',
+  '/connections':   '#34c759',
+  '/capabilities':  '#ff9500',
+  '/artifacts':     '#d97706',
+  '/cron':          '#ff375f',
+  notifications:    '#ff6b4a',
+  '/settings':      '#6e7681',
+  gear:             '#6e7681',
+  pin:              '#eab308',
+  grid:             '#7c86a2',
 }
-const svg = (name: string) => `<svg viewBox="0 0 24 24" aria-hidden="true">${icons[name]}</svg>`
+const ICON_COLORS_DARK: Record<string, string> = {
+  '/':              '#007aff',
+  '/kanban':        '#5856d6',
+  '/profiles':      '#00a3bf',
+  '/connections':   '#28a745',
+  '/capabilities':  '#e87a00',
+  '/artifacts':     '#f59e0b',
+  '/cron':          '#e11d48',
+  notifications:    '#f97316',
+  '/settings':      '#8e8e93',
+  gear:             '#8e8e93',
+  pin:              '#ca8a04',
+  grid:             '#6b7a9f',
+}
+const icons: Record<string, string> = {
+  'toggle-chats': '<rect x="1.5" y="2.5" width="15" height="13" rx="2"/><path d="M6.5 2.5v13"/><path stroke-width="1.3" d="M3.5 6h1M3.5 9h1M3.5 12h1"/>',
+  brand: '<path d="M2 13.5 4.75 5l4.5 5 4.5-5L16 13.5"/><path d="M4.75 5 9 15.5l4.25-10.5"/>',
+  back: '<path d="m11 3.5-5.5 5.5 5.5 5.5"/>', forward: '<path d="m7 3.5 5.5 5.5-5.5 5.5"/>', reload: '<path d="M15 5.5v4h-4"/><path d="M14.5 9.5a6 6 0 1 1-1.5-4l3 4"/>', plus: '<path d="M9 3.5v11M3.5 9h11"/>',
+  '/': '<path d="M2.5 4h13v9H7l-4.5 2.5V4Z"/><path d="M5.5 7.5h7M5.5 10h5"/>',
+  '/kanban': '<rect x="1.5" y="1.5" width="3.5" height="10" rx=".8"/><rect x="7.25" y="1.5" width="3.5" height="6.5" rx=".8"/><rect x="13" y="1.5" width="3.5" height="8" rx=".8"/>',
+  '/profiles': '<circle cx="9" cy="5.5" r="2.5"/><path d="M2.5 15.5v-.5a6.5 6.5 0 0 1 13 0v.5"/>',
+  '/capabilities': '<path d="M6.5 2v5.5M11.5 2v5.5M4.5 7.5h9v2.5a4.5 4.5 0 0 1-4.5 4.5v3.5M13.5 7.5h2M2.5 7.5h2"/>',
+  '/connections': '<circle cx="6" cy="9" r="4.5"/><circle cx="12" cy="9" r="4.5"/>',
+  '/artifacts': '<path d="M2.5 3.5h13v12h-13zM2.5 7h13M5.5 3.5v12"/>',
+  '/cron': '<circle cx="9" cy="9" r="7"/><path d="M9 5v4.5l2.5 1.5M6 1.5h6"/>',
+  '/settings': '<path d="M2.5 5.5h13M2.5 12.5h13"/><circle cx="6.5" cy="5.5" r="1.8"/><circle cx="11.5" cy="12.5" r="1.8"/>',
+  notifications: '<path d="M9 2a5.5 5.5 0 0 0-5.5 5.5c0 2.5-.8 4-1.5 5h14c-.7-1-1.5-2.5-1.5-5A5.5 5.5 0 0 0 9 2Z"/><path d="M7.5 12.5a1.5 1.5 0 0 0 3 0"/>',
+  pin: '<path d="M9 14v4M3.5 14h11v-1.5L11 9.5V4.5l.8-.8V2.5H6.2v1.2l.8.8v5L3.5 12.5V14Z"/>',
+  grid: '<rect x="2" y="2" width="5.5" height="5.5" rx=".8"/><rect x="10.5" y="2" width="5.5" height="5.5" rx=".8"/><rect x="2" y="10.5" width="5.5" height="5.5" rx=".8"/><rect x="10.5" y="10.5" width="5.5" height="5.5" rx=".8"/>',
+  gear: '<circle cx="9" cy="9" r="2.5"/><path d="M14.5 9a5.5 5.5 0 0 0-.08-.8l1.2-.95-1.2-2.05-1.4.47a5.5 5.5 0 0 0-1.35-.78L11.3 3.5H8.7l-.37 1.39a5.5 5.5 0 0 0-1.35.78l-1.4-.47-1.2 2.05 1.2.95A5.5 5.5 0 0 0 5.5 9a5.5 5.5 0 0 0 .08.8l-1.2.95 1.2 2.05 1.4-.47a5.5 5.5 0 0 0 1.35.78l.37 1.39h2.6l.37-1.39a5.5 5.5 0 0 0 1.35-.78l1.4.47 1.2-2.05-1.2-.95A5.5 5.5 0 0 0 14.5 9Z"/>'
+}
+const svg = (name: string) => `<svg viewBox="0 0 18 18" aria-hidden="true">${icons[name]}</svg>`
 const byId = <T extends HTMLElement>(id: string) => document.getElementById(id) as T
 const action = (name: string, value?: unknown) => window.mira.action(name, value)
 let last: ShellSnapshot | undefined
@@ -29,9 +62,13 @@ byId('new-tab').onclick = () => action('new-tab')
 byId('brand').innerHTML = svg('brand')
 byId('preferences').innerHTML = svg('gear')
 byId('preferences').onclick = () => action('preferences')
+byId('preferences').style.setProperty('--icon-color', ICON_COLORS['gear'])
+byId('preferences').dataset.iconColorDark = ICON_COLORS_DARK['gear']
 byId('close-preferences').onclick = () => action('preferences')
 byId('notifications-btn').innerHTML = svg('notifications')
 byId('notifications-btn').onclick = () => action('notifications')
+byId('notifications-btn').style.setProperty('--icon-color', ICON_COLORS['notifications'])
+byId('notifications-btn').dataset.iconColorDark = ICON_COLORS_DARK['notifications']
 
 function navigate(event: MouseEvent, route: string) {
   if (event.type === 'auxclick' && event.button !== 1) return
@@ -47,6 +84,10 @@ for (const route of ROUTES) {
   button.title = `${route.label}${route.shortcut ? ` (${route.shortcut})` : ''}`
   button.setAttribute('aria-label', route.label)
   button.innerHTML = svg(route.path)
+  if (ICON_COLORS[route.path]) {
+    button.style.setProperty('--icon-color', ICON_COLORS[route.path])
+    button.dataset.iconColorDark = ICON_COLORS_DARK[route.path]
+  }
   for (const name of ['click', 'auxclick'] as const) button.addEventListener(name, e => navigate(e as MouseEvent, route.path))
   byId(route.path === '/settings' ? 'settings-nav' : 'navigation').append(button)
 }
@@ -124,6 +165,10 @@ function render(state: ShellSnapshot) {
   prefsWereOpen = state.prefsOpen
   last = state
   document.documentElement.classList.toggle('dark', state.dark)
+  document.querySelectorAll<HTMLElement>('[data-icon-color-dark]').forEach(el => {
+    const lightKey = el.dataset.route ?? (el.id === 'notifications-btn' ? 'notifications' : el.id === 'preferences' ? 'gear' : '')
+    el.style.setProperty('--icon-color', state.dark ? el.dataset.iconColorDark! : (ICON_COLORS[lightKey] ?? el.dataset.iconColorDark!))
+  })
   document.body.classList.toggle('non-mac', state.platform !== 'darwin')
   document.body.classList.toggle('no-sidebar', !state.sidebarVisible)
   byId('rail').hidden = !state.sidebarVisible

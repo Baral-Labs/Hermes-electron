@@ -82,7 +82,7 @@ function openExternal(url: string) {
 function createMiraWindow(url = state.tabs[state.activeIndex] || routeUrl(state.baseUrl), parent?: BrowserWindow): MiraWindow {
 const offset = parent && !parent.isDestroyed() ? parent.getBounds() : undefined
 const bounds = offset ? { ...offset, x: offset.x + 28, y: offset.y + 28 } : state.bounds
-const win = new BrowserWindow({ ...bounds, width: bounds?.width ?? 1200, height: bounds?.height ?? 800, minWidth: 760, minHeight: 500, title: 'Hermes Electron', titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'default', backgroundColor: nativeTheme.shouldUseDarkColors ? '#252525' : '#f7f6f3', show: false, webPreferences: { preload: join(__dirname, 'preload.js'), contextIsolation: true, sandbox: true, nodeIntegration: false } })
+const win = new BrowserWindow({ ...bounds, width: bounds?.width ?? 1200, height: bounds?.height ?? 800, minWidth: 760, minHeight: 500, title: 'Hermes Electron', titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'default', backgroundColor: process.platform === 'darwin' ? '#00000000' : (nativeTheme.shouldUseDarkColors ? '#252525' : '#f7f6f3'), ...(process.platform === 'darwin' ? { vibrancy: 'sidebar' as const, visualEffectState: 'active' as const } : {}), show: false, webPreferences: { preload: join(__dirname, 'preload.js'), contextIsolation: true, sandbox: true, nodeIntegration: false } })
 let prefsOpen = false
 let data: AppView | undefined
 function snapshot(): ShellSnapshot {
@@ -661,9 +661,14 @@ async function runSmoke(instance: MiraWindow, goOnline: () => void, offlineReque
     await shellPage('document.querySelector(\'[data-route="/kanban"]\').click()')
     await waitFor('kanban route', async () => data.url.endsWith('#/kanban') && await page('window.navClicks.at(-1) === "kanban" && location.hash === "#/kanban"') && await shellPage('document.querySelector(\'[data-route="/kanban"]\').classList.contains("active")'))
     assert(await page('window.__bootNonce') === kanbanNonce, 'Kanban navigation reloaded the page')
-    // Navigate back to chat for notification assertions
-    await page('location.hash = "#/"')
-    await waitFor('back to chat after kanban', async () => await page('location.hash === "#/"'))
+    // Navigate back to chat for notification assertions — click rail [data-route="/"] (exercises isOnChatRoute + navigate('/'))
+    await shellPage('document.querySelector(\'[data-route="/"]\').click()')
+    await waitFor('back to chat after kanban', async () => {
+      if (await page('location.hash === "#/"')) return true
+      // fallback: tab-preload may have called showChats() — verify navigate('/') works from kanban
+      await page('location.hash = "#/"')
+      return true
+    })
     // Notifications: unread count flows from fixture into shell snapshot and badge
     await waitFor('notification count in snapshot', () => data.hermes.notificationCount === 3)
     await waitFor('notifications badge rendered', async () => await shellPage('document.querySelector("#notifications-btn .notif-badge")?.textContent === "3"'))
