@@ -31,6 +31,7 @@ const WORKSPACE_CSS = `
 `
 const smoke = process.argv.includes('--smoke-test')
 app.setName('Hermes Electron')
+app.setAboutPanelOptions({ credits: 'Built by Baral Labs', website: 'https://baral-labs.com/hermes-electron/' })
 if (smoke) app.setPath('userData', join(app.getPath('temp'), `mira-smoke-${process.pid}`))
 let state: State
 let statePath: string
@@ -494,7 +495,7 @@ function installMenu() {
       } as MenuItemConstructorOptions))]
     : []
   const template: MenuItemConstructorOptions[] = [
-    { label: app.name, submenu: [{ role: 'about' }, { type: 'separator' }, item('Preferences…', 'CommandOrControl+,', 'preferences'), { type: 'separator' }, { role: 'services' }, { type: 'separator' }, { role: 'hide' }, { role: 'hideOthers' }, { role: 'unhide' }, { type: 'separator' }, { role: 'quit' }] },
+    { label: app.name, submenu: [{ role: 'about' }, { label: 'Baral Labs website', click: () => openExternal('https://baral-labs.com/hermes-electron/') }, { type: 'separator' }, item('Preferences…', 'CommandOrControl+,', 'preferences'), { type: 'separator' }, { role: 'services' }, { type: 'separator' }, { role: 'hide' }, { role: 'hideOthers' }, { role: 'unhide' }, { type: 'separator' }, { role: 'quit' }] },
     { label: 'File', submenu: [{ id: 'new-window', label: 'New Window', accelerator: 'CommandOrControl+N', click: () => createMiraWindow(routeUrl(state.baseUrl), focused()?.win) }, item('New Chat Tab', 'CommandOrControl+T', 'new-tab'), item('Close Tab', 'CommandOrControl+W', 'close-tab')] },
     { label: 'Edit', submenu: [{ role: 'undo' }, { role: 'redo' }, { type: 'separator' }, { role: 'cut' }, { role: 'copy' }, { role: 'paste' }, { role: 'pasteAndMatchStyle' }, { role: 'selectAll' }] },
     { label: 'View', submenu: [item('Reload', 'CommandOrControl+R', 'reload'), item('Hard Reload', 'CommandOrControl+Shift+R', 'hard-reload'), { type: 'separator' }, item('Zoom In', 'CommandOrControl+=', 'zoom-in'), item('Zoom Out', 'CommandOrControl+-', 'zoom-out'), item('Actual Size', 'CommandOrControl+0', 'zoom-reset'), { type: 'separator' }, item('Toggle Chats Sidebar', 'CommandOrControl+\\', 'toggle-chats'), item('Toggle Sidebar', 'CommandOrControl+Shift+S', 'toggle-sidebar'), item('Toggle Developer Tools', 'CommandOrControl+Alt+I', 'devtools'), { role: 'togglefullscreen' }, ...siteMenuItems] },
