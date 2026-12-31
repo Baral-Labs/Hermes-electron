@@ -27,6 +27,20 @@ export function sameOrigin(a: string, b: string): boolean {
   try { return new URL(a).origin === new URL(b).origin } catch { return false }
 }
 
+// Identity-provider pages that must stay in-app so the resulting session
+// cookie lands in the app's partition instead of the default browser's.
+// Note: do not spoof a plain Chrome user agent for these. Google rejects
+// sign-in from a browser claiming to be stock Chrome while its other
+// signals say Chromium; Electron's own unmodified UA is accepted.
+const AUTH_HOSTS = new Set(['accounts.google.com', 'accounts.youtube.com'])
+
+export function isAuthUrl(value: string): boolean {
+  try {
+    const url = new URL(value)
+    return url.protocol === 'https:' && AUTH_HOSTS.has(url.hostname)
+  } catch { return false }
+}
+
 export function routeFromUrl(value: string): string {
   try {
     const hash = new URL(value).hash.slice(1).split('?')[0]

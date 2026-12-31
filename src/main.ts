@@ -3,7 +3,7 @@ import { join } from 'node:path'
 import { createServer } from 'node:http'
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs'
 import { adjacentTab, tabByNumber, type HermesSnapshot } from './tabs'
-import { matchRoute, normalizeBaseUrl, routeFromUrl, routeUrl, sameOrigin, ROUTES } from './routes'
+import { isAuthUrl, matchRoute, normalizeBaseUrl, routeFromUrl, routeUrl, sameOrigin, ROUTES } from './routes'
 import { loadState, saveState, sanitizeSites, type Site, type State, type Theme } from './state'
 import type { ShellSnapshot } from './types'
 import { smokeFixture } from './smoke-fixture'
@@ -429,13 +429,38 @@ function pageMenu(wc: WebContents, params: Electron.ContextMenuParams) {
       const x = (state.sidebarVisible ? RAIL : 0) + (prefsOpen ? PANEL : 0)
       view.setBounds({ x, y: BAR, width: Math.max(0, width - x), height: Math.max(0, height - BAR) })
     }
-    // External links open in default browser unless same-origin
+    // External links open in default browser unless same-origin. Sign-in
+    // flows are the exception: identity-provider pages and explicit popup
+    // windows (OAuth handlers open those, e.g. Firebase Auth) stay in-app
+    // as a child window sharing the sites partition, so the session cookie
+    // and the opener relationship survive.
     const siteOrigin = (() => { try { return new URL(site.url).origin } catch { return '' } })()
-    wc.setWindowOpenHandler(({ url: target }) => {
-      try { if (new URL(target).origin === siteOrigin) { void wc.loadURL(target).catch(() => {}); return { action: 'deny' } } } catch { /* ignore */ }
-      openExternal(target); return { action: 'deny' }
-    })
+    const installWindowOpenHandler = (contents: WebContents) => {
+      contents.setWindowOpenHandler(({ url: target, disposition }) => {
+        try { if (new URL(target).origin === siteOrigin) { void contents.loadURL(target).catch(() => {}); return { action: 'deny' } } } catch { /* ignore */ }
+        if (isAuthUrl(target) || disposition === 'new-window') {
+          return {
+            action: 'allow',
+            overrideBrowserWindowOptions: {
+              parent: win!, width: 520, height: 680, autoHideMenuBar: true,
+              webPreferences: { partition: 'persist:mira-sites', contextIsolation: true, sandbox: true, nodeIntegration: false }
+            }
+          }
+        }
+        openExternal(target); return { action: 'deny' }
+      })
+      contents.on('did-create-window', child => {
+        installWindowOpenHandler(child.webContents)
+        // Auth popups redirect through provider and handler origins before
+        // returning; only keep them off non-web schemes.
+        child.webContents.on('will-navigate', (event, target) => {
+          try { if (!['http:', 'https:'].includes(new URL(target).protocol)) event.preventDefault() } catch { event.preventDefault() }
+        })
+      })
+    }
+    installWindowOpenHandler(wc)
     wc.on('will-navigate', (_event, target) => {
+      if (isAuthUrl(target)) return
       try { if (new URL(target).origin !== siteOrigin) { _event.preventDefault(); openExternal(target) } } catch { /* allow */ }
     })
     // Basic Auth
