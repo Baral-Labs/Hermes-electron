@@ -41,6 +41,15 @@ export function isAuthUrl(value: string): boolean {
   } catch { return false }
 }
 
+// Popups that may stay in-app: identity-provider pages and blank popups that
+// OAuth SDKs open and then navigate to the provider. Ordinary external links,
+// including feature popups and shift-click new windows, still go to the
+// default browser.
+export function isAuthPopup(target: string, disposition: string): boolean {
+  if (isAuthUrl(target)) return true
+  return disposition === 'new-window' && target === 'about:blank'
+}
+
 export function routeFromUrl(value: string): string {
   try {
     const hash = new URL(value).hash.slice(1).split('?')[0]

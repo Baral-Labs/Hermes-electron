@@ -3,13 +3,14 @@ import { join } from 'node:path'
 import { createServer } from 'node:http'
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs'
 import { adjacentTab, tabByNumber, type HermesSnapshot } from './tabs'
-import { isAuthUrl, matchRoute, normalizeBaseUrl, routeFromUrl, routeUrl, sameOrigin, ROUTES } from './routes'
+import { isAuthPopup, isAuthUrl, matchRoute, normalizeBaseUrl, routeFromUrl, routeUrl, sameOrigin, ROUTES } from './routes'
 import { loadState, saveState, sanitizeSites, type Site, type State, type Theme } from './state'
 import type { ShellSnapshot } from './types'
 import { smokeFixture } from './smoke-fixture'
 import { normalizeWorkspaceFilter, profileByShortcut, profileFilter, resolveWorkspaceFilter, type WorkspaceFilter } from './workspaces'
 
 const BAR = 38, RAIL = 52, PANEL = 320
+const SITE_PARTITION = 'persist:mira-sites'
 // Keep the right edge flush with the viewport: Hermes anchors the notification tray here.
 const NAV_CSS = '[data-slot="global-nav"], .portal-global-nav { position: fixed !important; left: -240px !important; top: 0 !important; bottom: 0 !important; width: 240px !important; opacity: 0 !important; pointer-events: none !important; }'
 const STRIP_CSS = `
@@ -417,8 +418,8 @@ function pageMenu(wc: WebContents, params: Electron.ContextMenuParams) {
   void win.loadFile(join(__dirname, 'index.html'))
   createView(url)
   function createSiteView(site: Site): SiteView {
-    const sitePartition = session.fromPartition('persist:mira-sites')
-    const view = new WebContentsView({ webPreferences: { partition: 'persist:mira-sites', contextIsolation: true, sandbox: true, nodeIntegration: false } })
+    const sitePartition = session.fromPartition(SITE_PARTITION)
+    const view = new WebContentsView({ webPreferences: { partition: SITE_PARTITION, contextIsolation: true, sandbox: true, nodeIntegration: false } })
     const sv: SiteView = { view, siteId: site.id }
     siteViews.set(site.id, sv)
     win!.contentView.addChildView(view)
@@ -430,20 +431,20 @@ function pageMenu(wc: WebContents, params: Electron.ContextMenuParams) {
       view.setBounds({ x, y: BAR, width: Math.max(0, width - x), height: Math.max(0, height - BAR) })
     }
     // External links open in default browser unless same-origin. Sign-in
-    // flows are the exception: identity-provider pages and explicit popup
-    // windows (OAuth handlers open those, e.g. Firebase Auth) stay in-app
-    // as a child window sharing the sites partition, so the session cookie
-    // and the opener relationship survive.
+    // flows are the exception: identity-provider pages and blank popup
+    // windows that OAuth SDKs open (e.g. Firebase Auth) stay in-app as a
+    // child window sharing the sites partition, so the session cookie and
+    // the opener relationship survive.
     const siteOrigin = (() => { try { return new URL(site.url).origin } catch { return '' } })()
     const installWindowOpenHandler = (contents: WebContents) => {
       contents.setWindowOpenHandler(({ url: target, disposition }) => {
         try { if (new URL(target).origin === siteOrigin) { void contents.loadURL(target).catch(() => {}); return { action: 'deny' } } } catch { /* ignore */ }
-        if (isAuthUrl(target) || disposition === 'new-window') {
+        if (isAuthPopup(target, disposition)) {
           return {
             action: 'allow',
             overrideBrowserWindowOptions: {
-              parent: win!, width: 520, height: 680, autoHideMenuBar: true,
-              webPreferences: { partition: 'persist:mira-sites', contextIsolation: true, sandbox: true, nodeIntegration: false }
+              parent: win, width: 520, height: 680, autoHideMenuBar: true,
+              webPreferences: { partition: SITE_PARTITION, contextIsolation: true, sandbox: true, nodeIntegration: false }
             }
           }
         }
