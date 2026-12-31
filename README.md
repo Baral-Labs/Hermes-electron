@@ -60,7 +60,7 @@ Each site gets its own persistent `WebContentsView` (partition `persist:mira-sit
 
 Sites behind HTTP Basic Auth show a password prompt when first loaded. You can opt to remember the credentials; they are stored encrypted using Electron's `safeStorage` in `site-credentials.json` under the app's userData folder.
 
-Sign-in flows stay in the app: identity-provider pages (such as Google sign-in) and blank OAuth popup windows a site opens appear in a child window sharing the sites session, so sites that only offer "Sign in with Google" work. Ordinary external links still open in your default browser.
+Google sign-in pages (`accounts.google.com`) stay in the app — in the site view or in a child window sharing the sites session — so sites that only offer "Sign in with Google" work. Sign-in flows that use other identity providers, and ordinary external links, still open in your default browser.
 
 **⌘⌥S** cycles through your sites. Each site also appears in **View > [label]** in the menu bar.
 

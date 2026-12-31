@@ -29,6 +29,8 @@ export function sameOrigin(a: string, b: string): boolean {
 
 // Identity-provider pages that must stay in-app so the resulting session
 // cookie lands in the app's partition instead of the default browser's.
+// Google only for now; other providers (Microsoft, GitHub, Apple, Okta,
+// Auth0, …) still go to the default browser on top-level navigation.
 // Note: do not spoof a plain Chrome user agent for these. Google rejects
 // sign-in from a browser claiming to be stock Chrome while its other
 // signals say Chromium; Electron's own unmodified UA is accepted.
@@ -44,7 +46,8 @@ export function isAuthUrl(value: string): boolean {
 // Popups that may stay in-app: identity-provider pages and blank popups that
 // OAuth SDKs open and then navigate to the provider. Ordinary external links,
 // including feature popups and shift-click new windows, still go to the
-// default browser.
+// default browser. Blank popups opened without a features string arrive as
+// foreground-tab and are intentionally denied.
 export function isAuthPopup(target: string, disposition: string): boolean {
   if (isAuthUrl(target)) return true
   return disposition === 'new-window' && target === 'about:blank'

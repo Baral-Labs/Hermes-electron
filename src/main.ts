@@ -418,7 +418,6 @@ function pageMenu(wc: WebContents, params: Electron.ContextMenuParams) {
   void win.loadFile(join(__dirname, 'index.html'))
   createView(url)
   function createSiteView(site: Site): SiteView {
-    const sitePartition = session.fromPartition(SITE_PARTITION)
     const view = new WebContentsView({ webPreferences: { partition: SITE_PARTITION, contextIsolation: true, sandbox: true, nodeIntegration: false } })
     const sv: SiteView = { view, siteId: site.id }
     siteViews.set(site.id, sv)
