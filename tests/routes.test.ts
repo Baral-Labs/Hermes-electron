@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { canNavigateHash, matchRoute, normalizeBaseUrl, routeFromUrl, routeUrl, sameOrigin } from '../src/routes'
+import { canNavigateHash, isAuthPopup, isAuthUrl, matchRoute, normalizeBaseUrl, routeFromUrl, routeUrl, sameOrigin } from '../src/routes'
 
 describe('routes', () => {
   it('builds hash URLs and normalizes base URLs', () => {
@@ -21,5 +21,20 @@ describe('routes', () => {
     expect(canNavigateHash('https://example.com/login', 'https://example.com')).toBe(false)
     expect(canNavigateHash('https://example.com/#/auth/login', 'https://example.com')).toBe(false)
     expect(canNavigateHash('https://other.example/#/', 'https://example.com')).toBe(false)
+  })
+  it('keeps only known identity-provider pages in-app for sign-in', () => {
+    expect(isAuthUrl('https://accounts.google.com/o/oauth2/v2/auth?client_id=x')).toBe(true)
+    expect(isAuthUrl('https://accounts.youtube.com/accounts/SetSID')).toBe(true)
+    expect(isAuthUrl('http://accounts.google.com/')).toBe(false)
+    expect(isAuthUrl('https://accounts.google.com.evil.example/')).toBe(false)
+    expect(isAuthUrl('https://antigravity.google.com/')).toBe(false)
+    expect(isAuthUrl('not a url')).toBe(false)
+  })
+  it('keeps only auth and blank OAuth popups in-app', () => {
+    expect(isAuthPopup('https://accounts.google.com/o/oauth2/v2/auth?client_id=x', 'foreground-tab')).toBe(true)
+    expect(isAuthPopup('about:blank', 'new-window')).toBe(true)
+    expect(isAuthPopup('https://antigravity.google.com/', 'new-window')).toBe(false)
+    expect(isAuthPopup('https://other.example/share', 'foreground-tab')).toBe(false)
+    expect(isAuthPopup('about:blank', 'foreground-tab')).toBe(false)
   })
 })
